@@ -13,6 +13,7 @@ public class RecordDeclaration extends TypeDeclaration {
     private final List<MethodDeclaration> methods;
     private final List<FieldDeclaration> staticFields;
     private final List<TypeDeclaration> nestedTypes;
+    private final List<ConstructorDeclaration> constructors;
     
     public RecordDeclaration(Token token, String name, int modifiers,
                             List<Annotation> annotations,
@@ -22,12 +23,26 @@ public class RecordDeclaration extends TypeDeclaration {
                             List<MethodDeclaration> methods,
                             List<FieldDeclaration> staticFields,
                             List<TypeDeclaration> nestedTypes) {
+        this(token, name, modifiers, annotations, typeParameters, components,
+                implementsInterfaces, methods, staticFields, nestedTypes, new ArrayList<>());
+    }
+
+    public RecordDeclaration(Token token, String name, int modifiers,
+                            List<Annotation> annotations,
+                            List<TypeParameter> typeParameters,
+                            List<RecordComponent> components,
+                            List<Type> implementsInterfaces,
+                            List<MethodDeclaration> methods,
+                            List<FieldDeclaration> staticFields,
+                            List<TypeDeclaration> nestedTypes,
+                            List<ConstructorDeclaration> constructors) {
         super(token, name, modifiers, annotations, typeParameters);
         this.components = components != null ? components : new ArrayList<>();
         this.implementsInterfaces = implementsInterfaces != null ? implementsInterfaces : new ArrayList<>();
         this.methods = methods != null ? methods : new ArrayList<>();
         this.staticFields = staticFields != null ? staticFields : new ArrayList<>();
         this.nestedTypes = nestedTypes != null ? nestedTypes : new ArrayList<>();
+        this.constructors = constructors != null ? constructors : new ArrayList<>();
     }
     
     public List<RecordComponent> getComponents() { return components; }
@@ -35,6 +50,8 @@ public class RecordDeclaration extends TypeDeclaration {
     public List<MethodDeclaration> getMethods() { return methods; }
     public List<FieldDeclaration> getStaticFields() { return staticFields; }
     public List<TypeDeclaration> getNestedTypes() { return nestedTypes; }
+    /** Explicit canonical/compact constructors (empty when generated). */
+    public List<ConstructorDeclaration> getConstructors() { return constructors; }
     
     @Override
     public <R> R accept(ASTVisitor<R> visitor) {
@@ -46,18 +63,27 @@ public class RecordDeclaration extends TypeDeclaration {
         private final Type type;
         private final String name;
         private final List<Annotation> componentAnnotations;
+        private final boolean varArgs;
         
         public RecordComponent(List<Annotation> annotations, Type type, String name,
                              List<Annotation> componentAnnotations) {
+            this(annotations, type, name, componentAnnotations, false);
+        }
+
+        public RecordComponent(List<Annotation> annotations, Type type, String name,
+                             List<Annotation> componentAnnotations, boolean varArgs) {
             this.annotations = annotations != null ? annotations : new ArrayList<>();
             this.type = type;
             this.name = name;
             this.componentAnnotations = componentAnnotations != null ? componentAnnotations : new ArrayList<>();
+            this.varArgs = varArgs;
         }
         
         public List<Annotation> getAnnotations() { return annotations; }
         public Type getType() { return type; }
         public String getName() { return name; }
         public List<Annotation> getComponentAnnotations() { return componentAnnotations; }
+        /** {@code record R(int... xs)} marks the last component varargs. */
+        public boolean isVarArgs() { return varArgs; }
     }
 }

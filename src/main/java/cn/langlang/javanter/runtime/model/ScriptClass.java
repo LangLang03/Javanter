@@ -5,14 +5,14 @@ import cn.langlang.javanter.ast.declaration.ParameterDeclaration;
 import cn.langlang.javanter.ast.declaration.TypeDeclaration;
 import cn.langlang.javanter.ast.type.Type;
 import cn.langlang.javanter.ast.type.TypeParameter;
-import cn.langlang.javanter.interpreter.Interpreter;
-import cn.langlang.javanter.parser.Modifier;
+import cn.langlang.javanter.runtime.ExecutionContext;
+import cn.langlang.javanter.ast.misc.Modifier;
 import cn.langlang.javanter.runtime.TypeConstants;
 import cn.langlang.javanter.runtime.environment.Environment;
 import cn.langlang.javanter.runtime.generics.*;
 import cn.langlang.javanter.runtime.nativesupport.NativeMethod;
 import java.util.*;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 
 /**
  * Represents a class definition during interpretation.
@@ -45,7 +45,7 @@ import java.util.function.Function;
  * @see ScriptField
  * @author Javanter Development Team
  */
-public class ScriptClass {
+public class ScriptClass implements java.lang.reflect.Type {
     private static final int MATCH_SCORE_EXACT = 3;
     private static final int MATCH_SCORE_WIDENING = 2;
     private static final int MATCH_SCORE_COMPATIBLE = 1;
@@ -100,22 +100,23 @@ public class ScriptClass {
     public int getModifiers() { return modifiers; }
     public ScriptClass getSuperClass() { return superClass; }
     public List<ScriptClass> getInterfaces() { return interfaces; }
-    public Map<String, ScriptField> getFields() { return fields; }
-    public Map<String, List<ScriptMethod>> getMethods() { return methods; }
-    public List<ScriptMethod> getConstructors() { return constructors; }
-    public List<InitializerBlock> getStaticInitializers() { return staticInitializers; }
-    public List<InitializerBlock> getInstanceInitializers() { return instanceInitializers; }
+    public Map<String, ScriptField> getFields() { return Collections.unmodifiableMap(fields); }
+    public Map<String, List<ScriptMethod>> getMethods() { return Collections.unmodifiableMap(methods); }
+    public List<ScriptMethod> getConstructors() { return Collections.unmodifiableList(constructors); }
+    public List<InitializerBlock> getStaticInitializers() { return Collections.unmodifiableList(staticInitializers); }
+    public List<InitializerBlock> getInstanceInitializers() { return Collections.unmodifiableList(instanceInitializers); }
     public TypeDeclaration getAstNode() { return astNode; }
     public boolean isInitialized() { return initialized; }
     public ScriptClass getEnclosingClass() { return enclosingClass; }
     
-    public List<TypeParameter> getTypeParameters() { return typeParameters; }
+    public List<TypeParameter> getTypeParameters() { return Collections.unmodifiableList(typeParameters); }
     public GenericClassInfo getGenericInfo() { return genericInfo; }
     public Map<String, GenericType> getTypeBindings() { return typeBindings; }
-    public List<Type> getPermittedSubtypes() { return permittedSubtypes; }
+    public List<Type> getPermittedSubtypes() { return Collections.unmodifiableList(permittedSubtypes); }
     public void setPermittedSubtypes(List<Type> permittedSubtypes) { this.permittedSubtypes = permittedSubtypes != null ? permittedSubtypes : new ArrayList<>(); }
     public List<ScriptClass> getNestedTypes() { return Collections.unmodifiableList(nestedTypes); }
-    public Map<String, Object> getStaticFieldValues() { return staticFieldValues; }
+    public void addNestedType(ScriptClass nestedType) { if (nestedType != null) nestedTypes.add(nestedType); }
+    public Map<String, Object> getStaticFieldValues() { return Collections.unmodifiableMap(staticFieldValues); }
     public Environment getEnvironment() { return environment; }
     public void setEnvironment(Environment environment) { this.environment = environment; }
     
@@ -153,17 +154,26 @@ public class ScriptClass {
     public ScriptClass withTypeBindings(Map<String, GenericType> bindings) {
         ScriptClass copy = new ScriptClass(name, qualifiedName, modifiers, superClass, interfaces, astNode);
         copy.fields.putAll(this.fields);
-        copy.methods.putAll(this.methods);
+        // Copy the method groups so that adding methods to the generic copy does not
+        // mutate the original class (previously the same List instances were shared).
+        for (Map.Entry<String, List<ScriptMethod>> entry : this.methods.entrySet()) {
+            copy.methods.put(entry.getKey(), new ArrayList<>(entry.getValue()));
+        }
         copy.constructors.addAll(this.constructors);
         copy.staticInitializers.addAll(this.staticInitializers);
         copy.instanceInitializers.addAll(this.instanceInitializers);
         copy.initialized = this.initialized;
         copy.enclosingClass = this.enclosingClass;
-        copy.typeParameters = this.typeParameters;
+        // Never share the mutable type-parameter list with the original class.
+        copy.typeParameters = new ArrayList<>(this.typeParameters);
         copy.genericInfo = this.genericInfo;
         copy.typeBindings.putAll(this.typeBindings);
-        copy.typeBindings.putAll(bindings);
+        if (bindings != null) {
+            copy.typeBindings.putAll(bindings);
+        }
         copy.staticFieldValues.putAll(this.staticFieldValues);
+        copy.permittedSubtypes = new ArrayList<>(this.permittedSubtypes);
+        copy.nestedTypes = new ArrayList<>(this.nestedTypes);
         copy.environment = this.environment;
         return copy;
     }
@@ -258,11 +268,11 @@ public class ScriptClass {
     
     public Collection<List<ScriptMethod>> getAllMethodGroups() { return methods.values(); }
     
-    public boolean isSealed() { return (modifiers & cn.langlang.javanter.parser.Modifier.SEALED) != 0; }
+    public boolean isSealed() { return (modifiers & cn.langlang.javanter.ast.misc.Modifier.SEALED) != 0; }
     
-    public boolean isNonSealed() { return (modifiers & cn.langlang.javanter.parser.Modifier.NON_SEALED) != 0; }
+    public boolean isNonSealed() { return (modifiers & cn.langlang.javanter.ast.misc.Modifier.NON_SEALED) != 0; }
     
-    public boolean isRecord() { return (modifiers & cn.langlang.javanter.parser.Modifier.RECORD) != 0; }
+    public boolean isRecord() { return (modifiers & cn.langlang.javanter.ast.misc.Modifier.RECORD) != 0; }
     
     public ScriptField getField(String name) {
         ScriptField field = fields.get(name);
@@ -272,265 +282,22 @@ public class ScriptClass {
         return field;
     }
     
+    // Overload resolution lives in MethodResolver (single cohesive component);
+    // these methods keep the historical ScriptClass API stable.
     public List<ScriptMethod> getMethods(String name) {
-        List<ScriptMethod> result = new ArrayList<>();
-        List<ScriptMethod> localMethods = methods.get(name);
-        if (localMethods != null) {
-            result.addAll(localMethods);
-        }
-        if (superClass != null) {
-            List<ScriptMethod> superMethods = superClass.getMethods(name);
-            for (ScriptMethod superMethod : superMethods) {
-                if (!isMethodOverridden(superMethod, localMethods)) {
-                    result.add(superMethod);
-                }
-            }
-        }
-        return result;
+        return MethodResolver.getMethods(this, name);
     }
-    
-    private boolean isMethodOverridden(ScriptMethod superMethod, List<ScriptMethod> localMethods) {
-        if (localMethods == null) {
-            return false;
-        }
-        for (ScriptMethod localMethod : localMethods) {
-            if (localMethod.getName().equals(superMethod.getName()) &&
-                localMethod.getParameters().size() == superMethod.getParameters().size() &&
-                localMethod.isVarArgs() == superMethod.isVarArgs()) {
-                return true;
-            }
-        }
-        return false;
+
+    public static boolean signaturesMatch(ScriptMethod first, ScriptMethod second) {
+        return MethodResolver.signaturesMatch(first, second);
     }
-    
+
     public ScriptMethod getMethod(String name, List<Object> args) {
-        List<ScriptMethod> candidates = getMethods(name);
-        ScriptMethod bestMatch = null;
-        int bestScore = -1;
-        
-        for (ScriptMethod method : candidates) {
-            int score = computeMatchScore(method, args);
-            if (score > bestScore) {
-                bestScore = score;
-                bestMatch = method;
-            }
-        }
-        
-        return bestMatch;
+        return MethodResolver.getMethod(this, name, args);
     }
-    
-    private int computeMatchScore(ScriptMethod method, List<Object> args) {
-        List<ParameterDeclaration> params = method.getParameters();
-        if (params.size() != args.size() && !method.isVarArgs()) {
-            return -1;
-        }
-        
-        int score = 0;
-        for (int i = 0; i < args.size(); i++) {
-            Object arg = args.get(i);
-            Type paramType = i < params.size() ? params.get(i).getType() : params.get(params.size() - 1).getType();
-            
-            int typeScore = computeTypeMatchScore(arg, paramType);
-            if (typeScore < 0) {
-                return -1;
-            }
-            score += typeScore;
-        }
-        
-        return score;
-    }
-    
-    private int computeTypeMatchScore(Object value, Type type) {
-        if (value == null) {
-            return isPrimitiveType(type.getName()) ? MATCH_SCORE_NONE : MATCH_SCORE_COMPATIBLE;
-        }
-        
-        String typeName = type.getName();
-        
-        if (isPrimitiveType(typeName)) {
-            return computePrimitiveMatchScore(value, typeName);
-        }
-        
-        if (isWrapperType(typeName)) {
-            Class<?> wrapperClass = getWrapperClass(typeName);
-            if (wrapperClass != null && wrapperClass.isInstance(value)) {
-                return MATCH_SCORE_WIDENING;
-            }
-            if (isBoxingCompatible(value, typeName)) {
-                return MATCH_SCORE_COMPATIBLE;
-            }
-        }
-        
-        if (value instanceof RuntimeObject) {
-            RuntimeObject runtimeObj = (RuntimeObject) value;
-            ScriptClass valueClass = runtimeObj.getScriptClass();
-            if (valueClass != null) {
-                String valueClassName = valueClass.getName();
-                if (valueClassName.equals(typeName) || valueClass.getQualifiedName().equals(typeName)) {
-                    return MATCH_SCORE_EXACT;
-                }
-                if (isInterfaceImplementedBy(valueClass, typeName)) {
-                    return MATCH_SCORE_WIDENING;
-                }
-                if (isSubclassOf(valueClass, typeName)) {
-                    return MATCH_SCORE_WIDENING;
-                }
-            }
-            return MATCH_SCORE_COMPATIBLE;
-        }
-        
-        if (value instanceof ScriptClass) {
-            ScriptClass scriptClass = (ScriptClass) value;
-            if (scriptClass.getName().equals(typeName) || scriptClass.getQualifiedName().equals(typeName)) {
-                return MATCH_SCORE_EXACT;
-            }
-        }
-        
-        if (value instanceof Class) {
-            Class<?> clazz = (Class<?>) value;
-            if (clazz.getSimpleName().equals(typeName) || clazz.getName().equals(typeName)) {
-                return MATCH_SCORE_EXACT;
-            }
-        }
-        
-        Class<?> valueClass = value.getClass();
-        if (valueClass.getSimpleName().equals(typeName) || valueClass.getName().equals(typeName)) {
-            return MATCH_SCORE_EXACT;
-        }
-        
-        if (isAssignableFrom(typeName, valueClass)) {
-            return MATCH_SCORE_WIDENING;
-        }
-        
-        return MATCH_SCORE_COMPATIBLE;
-    }
-    
-    private int computePrimitiveMatchScore(Object value, String typeName) {
-        if (value instanceof Number) {
-            Number num = (Number) value;
-            switch (typeName) {
-                case "int":
-                    if (value instanceof Integer) return MATCH_SCORE_EXACT;
-                    if (isWideningConvertible(num, typeName)) return MATCH_SCORE_WIDENING;
-                    return MATCH_SCORE_NONE;
-                case "long":
-                    if (value instanceof Long) return MATCH_SCORE_EXACT;
-                    if (value instanceof Integer) return MATCH_SCORE_WIDENING;
-                    if (isWideningConvertible(num, typeName)) return MATCH_SCORE_COMPATIBLE;
-                    return MATCH_SCORE_NONE;
-                case "float":
-                    if (value instanceof Float) return MATCH_SCORE_EXACT;
-                    if (value instanceof Long || value instanceof Integer) return MATCH_SCORE_WIDENING;
-                    if (value instanceof Double) return MATCH_SCORE_COMPATIBLE;
-                    return MATCH_SCORE_NONE;
-                case "double":
-                    if (value instanceof Double) return MATCH_SCORE_EXACT;
-                    if (value instanceof Float || value instanceof Long || value instanceof Integer) return MATCH_SCORE_WIDENING;
-                    return MATCH_SCORE_NONE;
-                case "byte":
-                    if (value instanceof Byte) return MATCH_SCORE_EXACT;
-                    return MATCH_SCORE_NONE;
-                case "short":
-                    if (value instanceof Short) return MATCH_SCORE_EXACT;
-                    if (value instanceof Byte) return MATCH_SCORE_WIDENING;
-                    return MATCH_SCORE_NONE;
-                case "char":
-                    if (value instanceof Character) return MATCH_SCORE_EXACT;
-                    return MATCH_SCORE_NONE;
-                case "boolean":
-                    if (value instanceof Boolean) return MATCH_SCORE_EXACT;
-                    return MATCH_SCORE_NONE;
-            }
-        }
-        
-        if (typeName.equals("boolean") && value instanceof Boolean) return MATCH_SCORE_EXACT;
-        if (typeName.equals("char") && value instanceof Character) return MATCH_SCORE_EXACT;
-        
-        return MATCH_SCORE_NONE;
-    }
-    
-    private boolean isWideningConvertible(Number num, String targetType) {
-        if (num instanceof Integer) {
-            return targetType.equals("long") || targetType.equals("float") || targetType.equals("double");
-        }
-        if (num instanceof Long) {
-            return targetType.equals("float") || targetType.equals("double");
-        }
-        if (num instanceof Float) {
-            return targetType.equals("double");
-        }
-        if (num instanceof Double) {
-            return false;
-        }
-        if (num instanceof Byte) {
-            return targetType.equals("short") || targetType.equals("int") || targetType.equals("long") || 
-                   targetType.equals("float") || targetType.equals("double");
-        }
-        if (num instanceof Short) {
-            return targetType.equals("int") || targetType.equals("long") || 
-                   targetType.equals("float") || targetType.equals("double");
-        }
-        return false;
-    }
-    
-    private boolean isWrapperType(String typeName) {
-        return TypeConstants.isWrapperType(typeName);
-    }
-    
-    private Class<?> getWrapperClass(String typeName) {
-        return TypeConstants.getWrapperClass(typeName);
-    }
-    
-    private boolean isBoxingCompatible(Object value, String typeName) {
-        if (value instanceof Integer && (typeName.equals("Integer") || typeName.equals("java.lang.Integer"))) return true;
-        if (value instanceof Long && (typeName.equals("Long") || typeName.equals("java.lang.Long"))) return true;
-        if (value instanceof Double && (typeName.equals("Double") || typeName.equals("java.lang.Double"))) return true;
-        if (value instanceof Float && (typeName.equals("Float") || typeName.equals("java.lang.Float"))) return true;
-        if (value instanceof Boolean && (typeName.equals("Boolean") || typeName.equals("java.lang.Boolean"))) return true;
-        if (value instanceof Byte && (typeName.equals("Byte") || typeName.equals("java.lang.Byte"))) return true;
-        if (value instanceof Short && (typeName.equals("Short") || typeName.equals("java.lang.Short"))) return true;
-        if (value instanceof Character && (typeName.equals("Character") || typeName.equals("java.lang.Character"))) return true;
-        return false;
-    }
-    
-    private boolean isInterfaceImplementedBy(ScriptClass scriptClass, String interfaceName) {
-        for (ScriptClass iface : scriptClass.getInterfaces()) {
-            if (iface.getName().equals(interfaceName) || iface.getQualifiedName().equals(interfaceName)) {
-                return true;
-            }
-            if (isInterfaceImplementedBy(iface, interfaceName)) {
-                return true;
-            }
-        }
-        if (scriptClass.getSuperClass() != null) {
-            return isInterfaceImplementedBy(scriptClass.getSuperClass(), interfaceName);
-        }
-        return false;
-    }
-    
-    private boolean isSubclassOf(ScriptClass scriptClass, String superClassName) {
-        ScriptClass current = scriptClass.getSuperClass();
-        while (current != null) {
-            if (current.getName().equals(superClassName) || current.getQualifiedName().equals(superClassName)) {
-                return true;
-            }
-            current = current.getSuperClass();
-        }
-        return false;
-    }
-    
-    private boolean isAssignableFrom(String typeName, Class<?> valueClass) {
-        try {
-            String fullName = typeName.contains(".") ? typeName : "java.lang." + typeName;
-            Class<?> targetClass = Class.forName(fullName);
-            return targetClass.isAssignableFrom(valueClass);
-        } catch (ClassNotFoundException e) {
-            return false;
-        }
-    }
-    
-    private boolean isPrimitiveType(String typeName) {
-        return TypeConstants.isPrimitiveType(typeName);
+
+    public int matchScore(ScriptMethod method, List<Object> args) {
+        return MethodResolver.matchScore(method, args);
     }
     
     public boolean isAssignableFrom(ScriptClass other) {
@@ -583,35 +350,50 @@ public class ScriptClass {
         }
         
         String typeName = this.name;
-        if (typeName.equals("Object") || typeName.equals("java.lang.Object")) {
+        if (typeName.equals("Object") || typeName.equals("java.lang.Object")
+                || qualifiedName.equals("java.lang.Object")) {
             return true;
         }
-        
+
         Class<?> objClass = obj.getClass();
-        if (typeName.equals("String") || typeName.equals("java.lang.String")) {
-            return objClass == String.class;
+        if (TypeMatcher.isHostTypeMatch(objClass, typeName)
+                || TypeMatcher.isHostTypeMatch(objClass, qualifiedName)) {
+            return true;
         }
-        if (typeName.equals("Integer") || typeName.equals("java.lang.Integer")) {
-            return objClass == Integer.class;
-        }
-        if (typeName.equals("Long") || typeName.equals("java.lang.Long")) {
-            return objClass == Long.class;
-        }
-        if (typeName.equals("Double") || typeName.equals("java.lang.Double")) {
-            return objClass == Double.class;
-        }
-        if (typeName.equals("Boolean") || typeName.equals("java.lang.Boolean")) {
-            return objClass == Boolean.class;
-        }
-        
-        return false;
+
+        // Resolve the (possibly host) type by name and delegate to the JVM.
+        Class<?> targetClass = TypeMatcher.resolveHostClass(qualifiedName);
+        return targetClass != null && targetClass.isInstance(obj);
     }
     
-    public ScriptClass registerMethod(String methodName, Function<Object[], Object> implementation) {
+    /**
+     * Script classes are value-like handles for a logical class identity: several
+     * copies may exist for the same declaration (generic views, re-registration,
+     * inner classes). Identity must therefore be based on the qualified name, not
+     * on object reference, otherwise equality/accessibility checks silently fail.
+     */
+    @Override
+    public boolean equals(Object other) {
+        if (this == other) {
+            return true;
+        }
+        if (!(other instanceof ScriptClass)) {
+            return false;
+        }
+        ScriptClass that = (ScriptClass) other;
+        return Objects.equals(this.qualifiedName, that.qualifiedName);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hashCode(qualifiedName);
+    }
+    
+    public ScriptClass registerMethod(String methodName, BiFunction<Object, Object[], Object> implementation) {
         return registerMethod(methodName, Modifier.PUBLIC, implementation);
     }
     
-    public ScriptClass registerMethod(String methodName, int modifiers, Function<Object[], Object> implementation) {
+    public ScriptClass registerMethod(String methodName, int modifiers, BiFunction<Object, Object[], Object> implementation) {
         NativeMethod method = NativeMethod.createVarArgs(methodName, modifiers, "Object", this, implementation);
         this.addMethod(method);
         return this;
@@ -619,25 +401,25 @@ public class ScriptClass {
     
     public ScriptClass registerMethod(String methodName, int modifiers, String returnType, 
                                       String[] paramTypes, String[] paramNames,
-                                      Function<Object[], Object> implementation) {
+                                      BiFunction<Object, Object[], Object> implementation) {
         NativeMethod method = NativeMethod.create(methodName, modifiers, returnType, paramTypes, paramNames, this, implementation);
         this.addMethod(method);
         return this;
     }
     
-    public ScriptClass registerStaticMethod(String methodName, Function<Object[], Object> implementation) {
+    public ScriptClass registerStaticMethod(String methodName, BiFunction<Object, Object[], Object> implementation) {
         return registerMethod(methodName, Modifier.PUBLIC | Modifier.STATIC, implementation);
     }
     
-    public ScriptClass registerStaticMethod(String methodName, int modifiers, Function<Object[], Object> implementation) {
+    public ScriptClass registerStaticMethod(String methodName, int modifiers, BiFunction<Object, Object[], Object> implementation) {
         return registerMethod(methodName, modifiers | Modifier.STATIC, implementation);
     }
     
-    public ScriptClass registerConstructor(Function<Object[], Object> implementation) {
+    public ScriptClass registerConstructor(BiFunction<Object, Object[], Object> implementation) {
         return registerConstructor(Modifier.PUBLIC, implementation);
     }
     
-    public ScriptClass registerConstructor(int modifiers, Function<Object[], Object> implementation) {
+    public ScriptClass registerConstructor(int modifiers, BiFunction<Object, Object[], Object> implementation) {
         NativeMethod constructor = new NativeMethod(this.name, modifiers, 
             new Type(null, this.name, new ArrayList<>(), 0, new ArrayList<>()), 
             new ArrayList<>(), false, this, true, implementation);
@@ -678,12 +460,13 @@ public class ScriptClass {
      * @throws RuntimeException if no interpreter is available or method is not found
      */
     public Object invokeStaticMethod(String methodName, List<Object> args) {
-        Interpreter interpreter = RuntimeObject.getCurrentInterpreter();
-        if (interpreter == null) {
-            throw new RuntimeException("No interpreter available for static method invocation");
+        ExecutionContext context = RuntimeObject.getCurrentContext();
+        if (context == null) {
+            throw new RuntimeException("No execution context available for static method invocation");
         }
-        
-        ScriptMethod method = getMethod(methodName, args != null ? args : Collections.emptyList());
+
+        List<Object> effectiveArgs = args != null ? args : Collections.emptyList();
+        ScriptMethod method = getMethod(methodName, effectiveArgs);
         if (method == null) {
             throw new RuntimeException("Static method " + methodName + " not found in class " + name);
         }
@@ -692,11 +475,8 @@ public class ScriptClass {
             throw new RuntimeException("Method " + methodName + " is not static");
         }
         
-        if (method instanceof NativeMethod) {
-            return ((NativeMethod) method).getNativeImplementation().apply(args != null ? args.toArray() : new Object[0]);
-        }
-        
-        return interpreter.invokeStaticMethod(this, methodName, args);
+        // Native and script methods go through the same execution-context entry point.
+        return context.invokeMethod(null, method, effectiveArgs);
     }
     
     /**

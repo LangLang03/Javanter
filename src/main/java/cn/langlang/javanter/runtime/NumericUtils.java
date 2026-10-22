@@ -22,6 +22,9 @@ public final class NumericUtils {
         if (value instanceof Number) {
             return (Number) value;
         }
+        if (value instanceof Character) {
+            return (int) (Character) value;
+        }
         throw new IllegalArgumentException("Cannot convert " + value + " to Number");
     }
     
@@ -168,13 +171,19 @@ public final class NumericUtils {
         if (value instanceof Long) return (Long) value + 1L;
         if (value instanceof Double) return (Double) value + 1.0;
         if (value instanceof Float) return (Float) value + 1.0f;
-        return (Integer) value + 1;
+        if (value instanceof Short) return (short) ((Short) value + 1);
+        if (value instanceof Byte) return (byte) ((Byte) value + 1);
+        if (value instanceof Character) return (char) ((Character) value + 1);
+        return toNumber(value).intValue() + 1;
     }
     
     public static Object decrement(Object value) {
         if (value instanceof Long) return (Long) value - 1L;
         if (value instanceof Double) return (Double) value - 1.0;
         if (value instanceof Float) return (Float) value - 1.0f;
-        return (Integer) value - 1;
+        if (value instanceof Short) return (short) ((Short) value - 1);
+        if (value instanceof Byte) return (byte) ((Byte) value - 1);
+        if (value instanceof Character) return (char) ((Character) value - 1);
+        return toNumber(value).intValue() - 1;
     }
 }

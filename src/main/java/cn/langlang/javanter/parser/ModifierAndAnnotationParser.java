@@ -4,6 +4,7 @@ import cn.langlang.javanter.lexer.Token;
 import cn.langlang.javanter.lexer.TokenType;
 import cn.langlang.javanter.ast.expression.*;
 import cn.langlang.javanter.ast.misc.Annotation;
+import cn.langlang.javanter.ast.misc.Modifier;
 import cn.langlang.javanter.ast.type.Type;
 import java.util.*;
 

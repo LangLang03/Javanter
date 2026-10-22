@@ -5,11 +5,11 @@ import cn.langlang.javanter.ast.statement.BlockStatement;
 import cn.langlang.javanter.ast.type.Type;
 import cn.langlang.javanter.ast.type.TypeParameter;
 import cn.langlang.javanter.ast.misc.Annotation;
-import cn.langlang.javanter.interpreter.ExecutionContext;
-import cn.langlang.javanter.parser.Modifier;
+import cn.langlang.javanter.runtime.ExecutionContext;
+import cn.langlang.javanter.ast.misc.Modifier;
 import cn.langlang.javanter.runtime.generics.*;
 import java.util.*;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 
 public class ScriptMethod implements Callable {
     private final String name;
@@ -22,11 +22,17 @@ public class ScriptMethod implements Callable {
     private final boolean isConstructor;
     private final boolean isDefault;
     private final List<Annotation> annotations;
-    private Function<Object[], Object> nativeImplementation;
+    /**
+     * Native implementation. Receives (target, args) where {@code target} is the
+     * receiver ({@code null} for static methods) and {@code args} contains only the
+     * declared parameters - the old implicit "args[0] is this" convention is gone.
+     */
+    private BiFunction<Object, Object[], Object> nativeImplementation;
     
     private List<TypeParameter> typeParameters;
     private GenericMethodInfo genericInfo;
     private Map<String, GenericType> typeBindings;
+    private List<Type> exceptionTypes = new ArrayList<>();
     
     public ScriptMethod(String name, int modifiers, Type returnType,
                        List<ParameterDeclaration> parameters, boolean isVarArgs,
@@ -68,15 +74,19 @@ public class ScriptMethod implements Callable {
     public String getName() { return name; }
     public int getModifiers() { return modifiers; }
     public Type getReturnType() { return returnType; }
-    public List<ParameterDeclaration> getParameters() { return parameters; }
+    public List<ParameterDeclaration> getParameters() { return Collections.unmodifiableList(parameters); }
     public boolean isVarArgs() { return isVarArgs; }
     public BlockStatement getBody() { return body; }
     public ScriptClass getDeclaringClass() { return declaringClass; }
     public boolean isConstructor() { return isConstructor; }
     public boolean isDefault() { return isDefault; }
-    public List<Annotation> getAnnotations() { return annotations; }
+    public List<Annotation> getAnnotations() { return Collections.unmodifiableList(annotations); }
     
-    public List<TypeParameter> getTypeParameters() { return typeParameters; }
+    public List<TypeParameter> getTypeParameters() { return Collections.unmodifiableList(typeParameters); }
+    public List<Type> getExceptionTypes() { return Collections.unmodifiableList(exceptionTypes); }
+    public void setExceptionTypes(List<Type> exceptionTypes) {
+        this.exceptionTypes = exceptionTypes != null ? new ArrayList<>(exceptionTypes) : new ArrayList<>();
+    }
     public GenericMethodInfo getGenericInfo() { return genericInfo; }
     public Map<String, GenericType> getTypeBindings() { return typeBindings; }
     
@@ -107,10 +117,14 @@ public class ScriptMethod implements Callable {
         ScriptMethod copy = new ScriptMethod(name, modifiers, returnType, parameters, isVarArgs, 
             body, declaringClass, isConstructor, isDefault, annotations);
         copy.nativeImplementation = this.nativeImplementation;
-        copy.typeParameters = this.typeParameters;
+        // Do not share the mutable type-parameter list: mutating the copy must not
+        // leak into the original method (and vice versa).
+        copy.typeParameters = new ArrayList<>(this.typeParameters);
         copy.genericInfo = this.genericInfo;
         copy.typeBindings.putAll(this.typeBindings);
-        copy.typeBindings.putAll(bindings);
+        if (bindings != null) {
+            copy.typeBindings.putAll(bindings);
+        }
         return copy;
     }
     
@@ -147,11 +161,11 @@ public class ScriptMethod implements Callable {
         return resolved;
     }
     
-    public Function<Object[], Object> getNativeImplementation() {
+    public BiFunction<Object, Object[], Object> getNativeImplementation() {
         return nativeImplementation;
     }
     
-    public void setNativeImplementation(Function<Object[], Object> nativeImplementation) {
+    public void setNativeImplementation(BiFunction<Object, Object[], Object> nativeImplementation) {
         this.nativeImplementation = nativeImplementation;
     }
     

@@ -38,6 +38,11 @@ public class TokenReader {
         return check(TokenType.IDENTIFIER);
     }
     
+    public boolean checkAhead(int offset, TokenType type) {
+        int index = current + offset;
+        return index >= 0 && index < tokens.size() && tokens.get(index).getType() == type;
+    }
+
     public boolean checkNext(TokenType type) {
         if (current + 1 >= tokens.size()) return false;
         return tokens.get(current + 1).getType() == type;

@@ -4,29 +4,29 @@ import cn.langlang.javanter.ast.declaration.ParameterDeclaration;
 import cn.langlang.javanter.ast.type.Type;
 import cn.langlang.javanter.runtime.model.ScriptClass;
 import cn.langlang.javanter.runtime.model.ScriptMethod;
-import cn.langlang.javanter.parser.Modifier;
+import cn.langlang.javanter.ast.misc.Modifier;
 import java.util.*;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 
 public class NativeMethod extends ScriptMethod {
-    private final Function<Object[], Object> nativeImplementation;
+    private final BiFunction<Object, Object[], Object> nativeImplementation;
     
     public NativeMethod(String name, int modifiers, Type returnType,
                        List<ParameterDeclaration> parameters, boolean isVarArgs,
                        ScriptClass declaringClass, boolean isConstructor,
-                       Function<Object[], Object> nativeImplementation) {
+                       BiFunction<Object, Object[], Object> nativeImplementation) {
         super(name, modifiers, returnType, parameters, isVarArgs, null, declaringClass, isConstructor, false);
         this.nativeImplementation = nativeImplementation;
     }
     
-    public Function<Object[], Object> getNativeImplementation() {
+    public BiFunction<Object, Object[], Object> getNativeImplementation() {
         return nativeImplementation;
     }
     
     public static NativeMethod create(String name, int modifiers, String returnType,
                                      String[] paramTypes, String[] paramNames,
                                      ScriptClass declaringClass,
-                                     Function<Object[], Object> implementation) {
+                                     BiFunction<Object, Object[], Object> implementation) {
         List<ParameterDeclaration> params = new ArrayList<>();
         if (paramTypes != null && paramNames != null) {
             for (int i = 0; i < paramTypes.length; i++) {
@@ -42,7 +42,7 @@ public class NativeMethod extends ScriptMethod {
     
     public static NativeMethod createVarArgs(String name, int modifiers, String returnType,
                                             ScriptClass declaringClass,
-                                            Function<Object[], Object> implementation) {
+                                            BiFunction<Object, Object[], Object> implementation) {
         List<ParameterDeclaration> params = new ArrayList<>();
         Type varArgType = new Type(null, "Object", new ArrayList<>(), 1, new ArrayList<>());
         params.add(new ParameterDeclaration(null, 0, varArgType, "args", true, new ArrayList<>()));
@@ -55,7 +55,7 @@ public class NativeMethod extends ScriptMethod {
     public static NativeMethod createStatic(String name, int modifiers, String returnType,
                                            String[] paramTypes, String[] paramNames,
                                            ScriptClass declaringClass,
-                                           Function<Object[], Object> implementation) {
+                                           BiFunction<Object, Object[], Object> implementation) {
         return create(name, modifiers | Modifier.STATIC, returnType, paramTypes, paramNames, declaringClass, implementation);
     }
 }

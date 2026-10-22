@@ -1,10 +1,14 @@
 package cn.langlang.javanter.runtime.model;
 
 import cn.langlang.javanter.ast.declaration.TypeDeclaration;
-import cn.langlang.javanter.parser.Modifier;
+import cn.langlang.javanter.ast.misc.Modifier;
 import java.util.*;
 
 public class ScriptEnum extends ScriptClass {
+    /** Field names used to store the implicit enum state on each constant instance. */
+    public static final String NAME_FIELD = "name";
+    public static final String ORDINAL_FIELD = "ordinal";
+
     private final List<EnumConstantInfo> constants;
     private final Map<String, RuntimeObject> constantMap;
     

@@ -1,4 +1,6 @@
-package cn.langlang.javanter.interpreter.exception;
+package cn.langlang.javanter.runtime.exception;
+
+import java.util.Objects;
 
 public class InterpreterStackTraceElement {
     private final String className;
@@ -28,6 +30,18 @@ public class InterpreterStackTraceElement {
     public int getLineNumber() {
         return lineNumber;
     }
+
+    /**
+     * Converts this script frame to a host {@link StackTraceElement} so that script
+     * stack traces can be propagated through host APIs without losing the frames.
+     */
+    public StackTraceElement toJavaStackTraceElement() {
+        return new StackTraceElement(
+                className != null ? className : "<unknown>",
+                methodName != null ? methodName : "<unknown>",
+                fileName,
+                lineNumber);
+    }
     
     @Override
     public String toString() {
@@ -49,5 +63,25 @@ public class InterpreterStackTraceElement {
             sb.append("(Unknown Source)");
         }
         return sb.toString();
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        if (this == other) {
+            return true;
+        }
+        if (!(other instanceof InterpreterStackTraceElement)) {
+            return false;
+        }
+        InterpreterStackTraceElement that = (InterpreterStackTraceElement) other;
+        return lineNumber == that.lineNumber
+                && Objects.equals(className, that.className)
+                && Objects.equals(methodName, that.methodName)
+                && Objects.equals(fileName, that.fileName);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(className, methodName, fileName, lineNumber);
     }
 }

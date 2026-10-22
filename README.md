@@ -7,9 +7,13 @@ A Java interpreter written in pure Java, supporting Java 17 syntax including rec
 
 ## Features
 
-- **Java 17 Syntax Support**: Full support for modern Java features including records, sealed classes, pattern matching, switch expressions, text blocks, and var keyword
+- **Java 17 Syntax Support**: Full support for modern Java features including records (compact/explicit constructors, instance methods, varargs components), sealed classes, pattern matching, switch expressions, text blocks, and var keyword
+  (module descriptors - `module-info.java` - are not interpreted)
 - **Java 8+ Features**: Lambda expressions (`x -> x * 2`) and method references (`String::compareTo`)
 - **Complete Generics System**: Type erasure, bridge method generation, type inference
+- **Script Reflection**: `Class`/`Method`/`Field`/`Constructor` reflection over script classes, including
+  declared-vs-inherited members, parameter/generic metadata, annotations (dynamic proxies), record/enum/sealed
+  metadata and reflective invocation/construction
 - **Annotation Processing**: Built-in Lombok-style annotation processor (`@Data` auto-generates getters/setters)
 - **Static Analysis**: Pre-execution checks for undefined variables, static context errors, etc.
 - **Android Support**: Can run on Android runtime with DEX file scanning
@@ -52,25 +56,58 @@ interpreter.execute("List<Integer> nums = Arrays.asList(1, 2, 3); nums.forEach(x
 Javanter
   ├── lexer/          Lexical analysis, token generation
   ├── parser/         Recursive descent parser, Pratt parser
+  │     ├── StatementParser / TypeDeclarationParser
+  │     ├── ExpressionParser / NewExpressionParser
+  │     └── DeclarationParser
   ├── ast/            Complete AST node definitions
   ├── interpreter/     Core execution engine
-  │     ├── evaluator/   Expression evaluation
-  │     ├── executor/    Statement and declaration execution
+  │     ├── evaluator/   Expression evaluation (ExpressionEvaluator + InvocationEvaluator,
+  │     │                FieldAccessEvaluator, AnonymousClassFactory, TypeCoercion,
+  │     │                ArrayFactory, Operators)
+  │     ├── executor/    Statement/declaration execution (StatementExecutor,
+  │     │                DeclarationExecutor + Enum/Record handlers + DeclarationValidator)
   │     ├── exception/   Control flow exceptions
-  │     ├── AccessController.java  Access control checking
-  │     └── TypeConverter.java     Type conversion utilities
+  │     ├── ClassInitializer.java     Class initialization / main discovery
+  │     ├── ClassPathScanner.java     JVM classpath / JAR / Android DEX scanning
+  │     ├── ValueConversions.java     Primitive value conversions
+  │     ├── AccessController.java     Access control checking
+  │     └── TypeConverter.java        Type/array conversion
   ├── runtime/
-  │     ├── model/       Runtime objects, ScriptClass, ScriptMethod
+  │     ├── model/       Runtime objects (ScriptClass + MethodResolver + TypeMatcher)
   │     ├── environment/  Scoped environment chain
   │     ├── nativesupport/ Standard library bridge
-  │     │     ├── MethodBuilder.java    Method registration builder
-  │     │     └── ReflectionInvoker.java Reflection invocation utilities
+  │     │     ├── StandardLibrary.java          Method dispatch facade
+  │     │     ├── NativeMethodRegistrar.java    Built-in method tables
+  │     │     ├── LambdaSupport.java            Lambda / method reference support
+  │     │     ├── ThreadFactory.java            Script-driven host threads
+  │     │     ├── HostObjectFactory.java        Reflective host object creation
+  │     │     ├── ReflectionMemberDispatcher.java  Reflection value dispatch
+  │     │     ├── ReflectionInvoker.java        Reflection invocation bridge
+  │     │     └── MethodBuilder.java            Method registration builder
   │     ├── TypeConstants.java    Type constant definitions
   │     ├── ExceptionConstants.java Exception constant definitions
+  │     ├── ExceptionMatcher.java     Catch matching (single source of truth)
+  │     ├── DeepValues.java       Structural value equality/hashing for script values
   │     └── NumericUtils.java     Numeric operation utilities
-  ├── analyzer/       Static code analysis
+  ├── analyzer/       Static code analysis (StaticAnalyzer + AnalyzerState)
   └── annotation/     Annotation processing framework
 ```
+
+#### Component boundaries
+
+- **No source file exceeds 800 lines**; `ArchitectureGuardTest` fails the build if that regresses.
+- The front end (`lexer`, `parser`, `ast`) does not depend on `interpreter` or `runtime`.
+- Expression evaluation does not depend on statement execution.
+- Extracted components receive explicit callbacks (`MethodDispatcher`, `Function<Expression,Object>`)
+  instead of holding back-references to their former God Classes.
+- Overload resolution, type matching, catch matching, structural equality, access control and
+  numeric/array conversion each have a single implementation.
+- Native implementations use an explicit `BiFunction<Object target, Object[] args, Object>`
+  contract (no implicit `args[0] = this`).
+- The `runtime` package has no dependency on `interpreter`/`parser`; it talks to the engine
+  through `ExecutionContext`/`ExecutionEngine` SPI.
+- Model collections exposed by `ScriptClass`/`ScriptMethod` are read-only views.
+
 
 ### Lexer
 

@@ -1,7 +1,7 @@
 package cn.langlang.javanter.runtime.model;
 
 import cn.langlang.javanter.ast.expression.LambdaExpression;
-import cn.langlang.javanter.interpreter.ExecutionContext;
+import cn.langlang.javanter.runtime.ExecutionContext;
 import cn.langlang.javanter.runtime.environment.Environment;
 import java.util.List;
 
@@ -46,7 +46,7 @@ public class LambdaObject implements Callable {
                 try {
                     context.executeStatement((cn.langlang.javanter.ast.statement.BlockStatement) body);
                     return null;
-                } catch (cn.langlang.javanter.interpreter.exception.ReturnException e) {
+                } catch (cn.langlang.javanter.runtime.exception.ReturnException e) {
                     return e.getValue();
                 }
             }

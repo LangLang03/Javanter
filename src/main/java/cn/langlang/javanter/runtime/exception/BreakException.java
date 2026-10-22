@@ -1,4 +1,4 @@
-package cn.langlang.javanter.interpreter.exception;
+package cn.langlang.javanter.runtime.exception;
 
 public class BreakException extends RuntimeException {
     private final String label;

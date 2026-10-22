@@ -1,7 +1,7 @@
 package cn.langlang.javanter;
 
 import cn.langlang.javanter.api.JavaInterpreter;
-import cn.langlang.javanter.interpreter.exception.InterpreterException;
+import cn.langlang.javanter.runtime.exception.InterpreterException;
 import cn.langlang.javanter.analyzer.StaticAnalyzer;
 import cn.langlang.javanter.runtime.model.ScriptClass;
 import java.io.*;

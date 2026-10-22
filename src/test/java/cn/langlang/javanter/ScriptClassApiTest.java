@@ -2,7 +2,7 @@ package cn.langlang.javanter;
 
 import cn.langlang.javanter.api.JavaInterpreter;
 import cn.langlang.javanter.interpreter.Interpreter;
-import cn.langlang.javanter.parser.Modifier;
+import cn.langlang.javanter.ast.misc.Modifier;
 import cn.langlang.javanter.runtime.environment.Environment;
 import cn.langlang.javanter.runtime.model.RuntimeObject;
 import cn.langlang.javanter.runtime.model.ScriptClass;
@@ -116,7 +116,7 @@ public class ScriptClassApiTest {
         @Test
         @DisplayName("Register instance method")
         public void testRegisterInstanceMethod() {
-            ScriptClass result = testClass.registerMethod("greet", args -> "Hello");
+            ScriptClass result = testClass.registerMethod("greet", (target, args) -> "Hello");
             
             assertSame(testClass, result);
             assertNotNull(testClass.getMethods("greet"));
@@ -126,7 +126,7 @@ public class ScriptClassApiTest {
         @Test
         @DisplayName("Register instance method with modifiers")
         public void testRegisterInstanceMethodWithModifiers() {
-            testClass.registerMethod("privateMethod", Modifier.PRIVATE, args -> "private");
+            testClass.registerMethod("privateMethod", Modifier.PRIVATE, (target, args) -> "private");
             
             ScriptMethod method = testClass.getMethods("privateMethod").get(0);
             assertTrue((method.getModifiers() & Modifier.PRIVATE) != 0);
@@ -136,7 +136,7 @@ public class ScriptClassApiTest {
         @Test
         @DisplayName("Register static method")
         public void testRegisterStaticMethod() {
-            testClass.registerStaticMethod("staticGreet", args -> "Static Hello");
+            testClass.registerStaticMethod("staticGreet", (target, args) -> "Static Hello");
             
             ScriptMethod method = testClass.getMethods("staticGreet").get(0);
             assertTrue(method.isStatic());
@@ -145,7 +145,7 @@ public class ScriptClassApiTest {
         @Test
         @DisplayName("Register static method with modifiers")
         public void testRegisterStaticMethodWithModifiers() {
-            testClass.registerStaticMethod("privateStatic", Modifier.PRIVATE, args -> "private static");
+            testClass.registerStaticMethod("privateStatic", Modifier.PRIVATE, (target, args) -> "private static");
             
             ScriptMethod method = testClass.getMethods("privateStatic").get(0);
             assertTrue(method.isStatic());
@@ -157,7 +157,7 @@ public class ScriptClassApiTest {
         public void testRegisterMethodWithSignature() {
             testClass.registerMethod("add", Modifier.PUBLIC | Modifier.STATIC,
                 "int", new String[]{"int", "int"}, new String[]{"a", "b"},
-                args -> (int)args[0] + (int)args[1]);
+                (target, args) -> (int)args[0] + (int)args[1]);
             
             ScriptMethod method = testClass.getMethods("add").get(0);
             assertEquals(2, method.getParameters().size());
@@ -167,8 +167,8 @@ public class ScriptClassApiTest {
         @Test
         @DisplayName("Register constructor")
         public void testRegisterConstructor() {
-            testClass.registerConstructor(args -> {
-                RuntimeObject instance = (RuntimeObject) args[0];
+            testClass.registerConstructor((target, args) -> {
+                RuntimeObject instance = (RuntimeObject) target;
                 instance.setField("initialized", true);
                 return null;
             });
@@ -180,7 +180,7 @@ public class ScriptClassApiTest {
         @Test
         @DisplayName("Register constructor with modifiers")
         public void testRegisterConstructorWithModifiers() {
-            testClass.registerConstructor(Modifier.PRIVATE, args -> null);
+            testClass.registerConstructor(Modifier.PRIVATE, (target, args) -> null);
             
             ScriptMethod constructor = testClass.getConstructors().get(0);
             assertTrue((constructor.getModifiers() & Modifier.PRIVATE) != 0);
@@ -190,9 +190,9 @@ public class ScriptClassApiTest {
         @DisplayName("Method chaining")
         public void testMethodChaining() {
             ScriptClass result = testClass
-                .registerMethod("method1", args -> "1")
-                .registerMethod("method2", args -> "2")
-                .registerStaticMethod("staticMethod", args -> "static");
+                .registerMethod("method1", (target, args) -> "1")
+                .registerMethod("method2", (target, args) -> "2")
+                .registerStaticMethod("staticMethod", (target, args) -> "static");
             
             assertSame(testClass, result);
             assertEquals(3, testClass.getMethods().size());
@@ -348,14 +348,14 @@ public class ScriptClassApiTest {
         @BeforeEach
         public void setUpClass() {
             mathClass = env.registerClass("MathUtils")
-                .registerStaticMethod("add", args -> (int)args[0] + (int)args[1])
-                .registerStaticMethod("multiply", args -> (int)args[0] * (int)args[1])
-                .registerStaticMethod("concat", args -> args[0].toString() + args[1].toString())
-                .registerMethod("instanceMethod", args -> "instance");
+                .registerStaticMethod("add", (target, args) -> (int)args[0] + (int)args[1])
+                .registerStaticMethod("multiply", (target, args) -> (int)args[0] * (int)args[1])
+                .registerStaticMethod("concat", (target, args) -> args[0].toString() + args[1].toString())
+                .registerMethod("instanceMethod", (target, args) -> "instance");
         }
         
         private void setupInterpreter() {
-            RuntimeObject.setCurrentInterpreter(interpreter.getInterpreter());
+            RuntimeObject.setCurrentContext(interpreter.getInterpreter());
         }
         
         @Test
@@ -414,15 +414,15 @@ public class ScriptClassApiTest {
         }
         
         @Test
-        @DisplayName("Throw when no interpreter available")
+        @DisplayName("Throw when no execution context available")
         public void testThrowWhenNoInterpreter() {
-            RuntimeObject.setCurrentInterpreter(null);
+            RuntimeObject.setCurrentContext(null);
             
             RuntimeException exception = assertThrows(RuntimeException.class, () -> {
                 mathClass.invokeStaticMethod("add", 1, 2);
             });
             
-            assertTrue(exception.getMessage().contains("No interpreter"));
+            assertTrue(exception.getMessage().contains("No execution context"));
         }
     }
     
@@ -438,21 +438,21 @@ public class ScriptClassApiTest {
             personClass = env.registerClass("Person")
                 .registerField("name", "Unknown")
                 .registerField("age", 0)
-                .registerMethod("getName", args -> {
-                    RuntimeObject self = (RuntimeObject) args[0];
+                .registerMethod("getName", (target, args) -> {
+                    RuntimeObject self = (RuntimeObject) target;
                     return self.getField("name");
                 })
-                .registerMethod("setName", args -> {
-                    RuntimeObject self = (RuntimeObject) args[0];
-                    self.setField("name", args[1]);
+                .registerMethod("setName", (target, args) -> {
+                    RuntimeObject self = (RuntimeObject) target;
+                    self.setField("name", args[0]);
                     return null;
                 })
-                .registerMethod("getAge", args -> {
-                    RuntimeObject self = (RuntimeObject) args[0];
+                .registerMethod("getAge", (target, args) -> {
+                    RuntimeObject self = (RuntimeObject) target;
                     return self.getField("age");
                 })
-                .registerMethod("isAdult", args -> {
-                    RuntimeObject self = (RuntimeObject) args[0];
+                .registerMethod("isAdult", (target, args) -> {
+                    RuntimeObject self = (RuntimeObject) target;
                     int age = (int) self.getField("age");
                     return age >= 18;
                 });
@@ -461,7 +461,7 @@ public class ScriptClassApiTest {
             person.setField("name", "Alice");
             person.setField("age", 25);
             
-            RuntimeObject.setCurrentInterpreter(interpreter.getInterpreter());
+            RuntimeObject.setCurrentContext(interpreter.getInterpreter());
         }
         
         @Test
@@ -508,15 +508,15 @@ public class ScriptClassApiTest {
         }
         
         @Test
-        @DisplayName("Throw when no interpreter available")
+        @DisplayName("Throw when no execution context available")
         public void testThrowWhenNoInterpreter() {
-            RuntimeObject.setCurrentInterpreter(null);
+            RuntimeObject.setCurrentContext(null);
             
             RuntimeException exception = assertThrows(RuntimeException.class, () -> {
                 person.invokeMethod("getName");
             });
             
-            assertTrue(exception.getMessage().contains("No interpreter"));
+            assertTrue(exception.getMessage().contains("No execution context"));
         }
     }
     
@@ -527,20 +527,20 @@ public class ScriptClassApiTest {
         @Test
         @DisplayName("Full workflow: register class, methods, create instance, invoke")
         public void testFullWorkflow() {
-            RuntimeObject.setCurrentInterpreter(interpreter.getInterpreter());
+            RuntimeObject.setCurrentContext(interpreter.getInterpreter());
             
             ScriptClass calculator = env.registerClass("Calculator")
                 .registerStaticField("PI", 3.14159)
-                .registerStaticMethod("add", args -> (double)args[0] + (double)args[1])
-                .registerStaticMethod("subtract", args -> (double)args[0] - (double)args[1])
+                .registerStaticMethod("add", (target, args) -> (double)args[0] + (double)args[1])
+                .registerStaticMethod("subtract", (target, args) -> (double)args[0] - (double)args[1])
                 .registerField("value", 0.0)
-                .registerMethod("getValue", args -> {
-                    RuntimeObject self = (RuntimeObject) args[0];
+                .registerMethod("getValue", (target, args) -> {
+                    RuntimeObject self = (RuntimeObject) target;
                     return self.getField("value");
                 })
-                .registerMethod("setValue", args -> {
-                    RuntimeObject self = (RuntimeObject) args[0];
-                    self.setField("value", args[1]);
+                .registerMethod("setValue", (target, args) -> {
+                    RuntimeObject self = (RuntimeObject) target;
+                    self.setField("value", args[0]);
                     return null;
                 });
             
@@ -559,13 +559,13 @@ public class ScriptClassApiTest {
         @Test
         @DisplayName("Inner class with methods")
         public void testInnerClassWithMethods() {
-            RuntimeObject.setCurrentInterpreter(interpreter.getInterpreter());
+            RuntimeObject.setCurrentContext(interpreter.getInterpreter());
             
             ScriptClass outer = env.registerClass("Outer")
-                .registerStaticMethod("outerMethod", args -> "from outer");
+                .registerStaticMethod("outerMethod", (target, args) -> "from outer");
             
             ScriptClass inner = outer.registerInnerClass("Inner", Modifier.PUBLIC | Modifier.STATIC)
-                .registerStaticMethod("innerMethod", args -> "from inner");
+                .registerStaticMethod("innerMethod", (target, args) -> "from inner");
             
             assertEquals("from outer", outer.invokeStaticMethod("outerMethod"));
             assertEquals("from inner", inner.invokeStaticMethod("innerMethod"));
@@ -575,7 +575,7 @@ public class ScriptClassApiTest {
         @DisplayName("Execute script with registered class")
         public void testExecuteScriptWithRegisteredClass() {
             env.registerClass("MyMath")
-                .registerStaticMethod("square", args -> {
+                .registerStaticMethod("square", (target, args) -> {
                     int x = ((Number)args[0]).intValue();
                     return x * x;
                 });

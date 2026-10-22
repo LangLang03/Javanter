@@ -1,4 +1,4 @@
-package cn.langlang.javanter.interpreter;
+package cn.langlang.javanter.runtime;
 
 import cn.langlang.javanter.runtime.environment.Environment;
 import cn.langlang.javanter.runtime.model.ScriptClass;
@@ -15,6 +15,6 @@ public interface ExecutionContext {
     Object executeStatement(cn.langlang.javanter.ast.statement.Statement stmt);
     void pushCallStack(String className, String methodName, int lineNumber);
     void popCallStack();
-    cn.langlang.javanter.interpreter.exception.InterpreterException createException(String message);
-    cn.langlang.javanter.interpreter.exception.InterpreterException createException(String message, Throwable cause);
+    cn.langlang.javanter.runtime.exception.InterpreterException createException(String message);
+    cn.langlang.javanter.runtime.exception.InterpreterException createException(String message, Throwable cause);
 }

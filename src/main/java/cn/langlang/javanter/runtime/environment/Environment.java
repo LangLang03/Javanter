@@ -1,7 +1,7 @@
 package cn.langlang.javanter.runtime.environment;
 
 import cn.langlang.javanter.ast.type.Type;
-import cn.langlang.javanter.parser.Modifier;
+import cn.langlang.javanter.ast.misc.Modifier;
 import cn.langlang.javanter.runtime.model.RuntimeObject;
 import cn.langlang.javanter.runtime.model.ScriptClass;
 import java.util.*;
@@ -141,6 +141,15 @@ public class Environment {
         this.thisObject = thisObject;
         this.thisObjectSet = true;
     }
+
+    /**
+     * Clears the local {@code this} binding so that lookups inherit {@code this} from
+     * the parent environment again. Previously once set there was no way to reset it.
+     */
+    public void clearThisObject() {
+        this.thisObject = null;
+        this.thisObjectSet = false;
+    }
     
     public ScriptClass getCurrentClass() {
         if (currentClass != null) {
@@ -185,23 +194,30 @@ public class Environment {
     }
     
     public ScriptClass registerClass(String name, int modifiers) {
-        ScriptClass scriptClass = new ScriptClass(name, name, modifiers, null, new ArrayList<>(), null);
-        scriptClass.setEnvironment(this);
-        classes.put(name, scriptClass);
-        return scriptClass;
+        return registerClass(name, modifiers, null, new ArrayList<>());
     }
     
     public ScriptClass registerClass(String name, int modifiers, ScriptClass superClass) {
-        ScriptClass scriptClass = new ScriptClass(name, name, modifiers, superClass, new ArrayList<>(), null);
-        scriptClass.setEnvironment(this);
-        classes.put(name, scriptClass);
-        return scriptClass;
+        return registerClass(name, modifiers, superClass, new ArrayList<>());
     }
     
     public ScriptClass registerClass(String name, int modifiers, ScriptClass superClass, List<ScriptClass> interfaces) {
-        ScriptClass scriptClass = new ScriptClass(name, name, modifiers, superClass, interfaces, null);
+        return registerClass(name, name, modifiers, superClass, interfaces);
+    }
+
+    /**
+     * Registers a class with a distinct qualified (package) name. The simple name is
+     * still usable for lookups, so existing call sites keep working.
+     */
+    public ScriptClass registerClass(String name, String qualifiedName, int modifiers,
+                                     ScriptClass superClass, List<ScriptClass> interfaces) {
+        ScriptClass scriptClass = new ScriptClass(name, qualifiedName, modifiers,
+                superClass, interfaces, null);
         scriptClass.setEnvironment(this);
         classes.put(name, scriptClass);
+        if (qualifiedName != null && !qualifiedName.equals(name)) {
+            classes.put(qualifiedName, scriptClass);
+        }
         return scriptClass;
     }
     

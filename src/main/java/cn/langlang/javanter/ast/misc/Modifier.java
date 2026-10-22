@@ -1,4 +1,4 @@
-package cn.langlang.javanter.parser;
+package cn.langlang.javanter.ast.misc;
 
 public class Modifier {
     public static final int PUBLIC = 1;

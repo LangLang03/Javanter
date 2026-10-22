@@ -10,8 +10,10 @@ import cn.langlang.javanter.ast.misc.EnumConstant;
 import cn.langlang.javanter.ast.statement.*;
 import cn.langlang.javanter.ast.type.Type;
 import cn.langlang.javanter.interpreter.Interpreter;
-import cn.langlang.javanter.interpreter.exception.*;
-import cn.langlang.javanter.runtime.ExceptionConstants;
+import cn.langlang.javanter.runtime.exception.*;
+import cn.langlang.javanter.runtime.ExceptionMatcher;
+import cn.langlang.javanter.runtime.TypeConstants;
+import cn.langlang.javanter.runtime.TypeConverter;
 import cn.langlang.javanter.runtime.environment.Environment;
 import cn.langlang.javanter.runtime.model.*;
 import java.util.*;
@@ -97,8 +99,8 @@ public class StatementExecutor extends AbstractASTVisitor<Object> {
         interpreter.setCurrentEnv(interpreter.getCurrentEnv().push());
         
         try {
-            if (node.getInit() != null) {
-                node.getInit().accept(this);
+            for (Statement init : node.getInits()) {
+                init.accept(this);
             }
             
             while (node.getCondition() == null || interpreter.toBoolean(node.getCondition().accept(interpreter.getExpressionEvaluator()))) {
@@ -109,16 +111,16 @@ public class StatementExecutor extends AbstractASTVisitor<Object> {
                     throw e;
                 } catch (ContinueException e) {
                     if (e.getLabel() == null) {
-                        if (node.getUpdate() != null) {
-                            node.getUpdate().accept(interpreter.getExpressionEvaluator());
+                        for (Expression update : node.getUpdates()) {
+                            update.accept(interpreter.getExpressionEvaluator());
                         }
                         continue;
                     }
                     throw e;
                 }
                 
-                if (node.getUpdate() != null) {
-                    node.getUpdate().accept(interpreter.getExpressionEvaluator());
+                for (Expression update : node.getUpdates()) {
+                    update.accept(interpreter.getExpressionEvaluator());
                 }
             }
         } finally {
@@ -152,6 +154,13 @@ public class StatementExecutor extends AbstractASTVisitor<Object> {
             executeForEachPrimitive((byte[]) iterable, node);
         } else if (iterable instanceof Iterable) {
             executeForEach((Iterable<?>) iterable, node);
+        } else if (iterable == null) {
+            throw new NullPointerException("Cannot iterate over null");
+        } else if (iterable instanceof Map) {
+            throw new RuntimeException("Cannot iterate over a Map directly; use entrySet(), keySet() or values()");
+        } else {
+            throw new RuntimeException("Cannot iterate over non-iterable type: "
+                    + iterable.getClass().getName());
         }
         
         return null;
@@ -367,70 +376,93 @@ public class StatementExecutor extends AbstractASTVisitor<Object> {
     public Object visitTryStatement(TryStatement node) {
         List<Object> resources = new ArrayList<>();
         List<TryStatement.ResourceDeclaration> resourceDecls = node.getResources();
-        Throwable primaryException = null;
-        
+        Throwable pending = null;
+
         try {
             for (TryStatement.ResourceDeclaration resource : resourceDecls) {
                 Object res = resource.getExpression().accept(interpreter.getExpressionEvaluator());
                 resources.add(res);
                 interpreter.getCurrentEnv().defineVariable(resource.getName(), res);
             }
-            
-            node.getTryBlock().accept(this);
-        } catch (ReturnException | BreakException | ContinueException e) {
-            throw e;
-        } catch (InterpreterException e) {
-            primaryException = e.getCause() != null ? e.getCause() : e;
-            boolean caught = false;
-            
-            for (CatchClause catchClause : node.getCatchClauses()) {
-                if (matchesException(e, catchClause.getExceptionTypes())) {
-                    Environment previous = interpreter.getCurrentEnv();
-                    interpreter.setCurrentEnv(interpreter.getCurrentEnv().push());
-                    
-                    try {
-                        Throwable actualException = e.getCause() != null ? e.getCause() : e;
-                        interpreter.getCurrentEnv().defineVariable(catchClause.getExceptionName(), actualException);
-                        catchClause.getBody().accept(this);
-                        caught = true;
-                        primaryException = null;
+
+            try {
+                node.getTryBlock().accept(this);
+            } catch (ReturnException | BreakException | ContinueException | YieldException e) {
+                // Control flow leaving the try block must still close resources and
+                // execute the finally block before it propagates.
+                pending = e;
+            } catch (RuntimeException e) {
+                pending = e;
+                boolean matched = false;
+
+                for (CatchClause catchClause : node.getCatchClauses()) {
+                    if (matchesException(e, catchClause.getExceptionTypes())) {
+                        matched = true;
+                        Environment previous = interpreter.getCurrentEnv();
+                        interpreter.setCurrentEnv(interpreter.getCurrentEnv().push());
+
+                        try {
+                            Throwable actualException = e.getCause() != null ? e.getCause() : e;
+                            interpreter.getCurrentEnv().defineVariable(catchClause.getExceptionName(), actualException);
+                            catchClause.getBody().accept(this);
+                            pending = null;
+                        } catch (RuntimeException rethrown) {
+                            // The catch body throws (or returns/breaks): the finally
+                            // block and resource closing below must still run.
+                            pending = rethrown;
+                        } finally {
+                            interpreter.setCurrentEnv(previous);
+                        }
                         break;
-                    } finally {
-                        interpreter.setCurrentEnv(previous);
                     }
                 }
-            }
-            
-            if (!caught) {
-                throw e;
+
+                if (!matched) {
+                    // No matching catch clause: remember the exception and fall through
+                    // to the resource closing/finally handling instead of throwing here.
+                    pending = e;
+                }
             }
         } catch (RuntimeException e) {
-            primaryException = e.getCause() != null ? e.getCause() : e;
-            boolean caught = false;
-            
-            for (CatchClause catchClause : node.getCatchClauses()) {
-                if (matchesException(e, catchClause.getExceptionTypes())) {
-                    Environment previous = interpreter.getCurrentEnv();
-                    interpreter.setCurrentEnv(interpreter.getCurrentEnv().push());
-                    
-                    try {
-                        Throwable actualException = e.getCause() != null ? e.getCause() : e;
-                        interpreter.getCurrentEnv().defineVariable(catchClause.getExceptionName(), actualException);
-                        catchClause.getBody().accept(this);
-                        caught = true;
-                        primaryException = null;
-                        break;
-                    } finally {
-                        interpreter.setCurrentEnv(previous);
+            // A resource initializer (or other outer bookkeeping) failed.
+            pending = e;
+        } finally {
+            Throwable closeFailure = closeResources(resources, pending);
+            if (closeFailure != null) {
+                pending = closeFailure;
+            }
+
+            if (node.getFinallyBlock() != null) {
+                try {
+                    node.getFinallyBlock().accept(this);
+                } catch (RuntimeException e) {
+                    // An exception thrown by finally supersedes the pending one.
+                    if (pending != null && pending != e) {
+                        e.addSuppressed(pending);
                     }
+                    pending = e;
                 }
             }
-            
-            if (!caught) {
-                primaryException = e;
-            }
         }
-        
+
+        if (pending != null) {
+            if (pending instanceof RuntimeException) {
+                throw (RuntimeException) pending;
+            }
+            throw new RuntimeException(pending);
+        }
+
+        return null;
+    }
+
+    /**
+     * Closes all acquired resources in reverse order while attaching any close
+     * failure to the pending exception as a suppressed exception.
+     *
+     * @return the exception that should be propagated (possibly the same instance)
+     */
+    private Throwable closeResources(List<Object> resources, Throwable primaryException) {
+        Throwable pending = primaryException;
         for (int i = resources.size() - 1; i >= 0; i--) {
             Object resource = resources.get(i);
             try {
@@ -444,90 +476,29 @@ public class StatementExecutor extends AbstractASTVisitor<Object> {
                     }
                 }
             } catch (Exception e) {
-                if (primaryException != null) {
-                    primaryException.addSuppressed(e);
+                if (pending != null) {
+                    pending.addSuppressed(e);
                 } else {
-                    primaryException = e;
+                    pending = e;
                 }
             }
         }
-        
-        if (node.getFinallyBlock() != null) {
-            try {
-                node.getFinallyBlock().accept(this);
-            } catch (RuntimeException e) {
-                if (primaryException != null) {
-                    e.getCause().addSuppressed(primaryException);
-                }
-                throw e;
-            }
-        }
-        
-        if (primaryException instanceof RuntimeException) {
-            throw (RuntimeException) primaryException;
-        } else if (primaryException != null) {
-            throw new RuntimeException(primaryException);
-        }
-        
-        return null;
+        return pending;
     }
     
     private boolean matchesException(RuntimeException e, List<Type> exceptionTypes) {
-        Throwable actualException = e;
-        if (e instanceof InterpreterException) {
-            actualException = e.getCause() != null ? e.getCause() : e;
-        }
-        
         for (Type type : exceptionTypes) {
             String typeName = type.getName();
-            
             ScriptClass catchClass = interpreter.getGlobalEnv().getClass(typeName);
             if (catchClass == null) {
                 catchClass = interpreter.getStdLib().getStandardClass(typeName);
             }
-            
-            if (actualException instanceof RuntimeException) {
-                RuntimeException runtimeEx = (RuntimeException) actualException;
-                if (runtimeEx.getClass().getSimpleName().equals(typeName) ||
-                    runtimeEx.getClass().getName().equals(typeName)) {
-                    return true;
-                }
-                
-                if (isExceptionTypeMatch(runtimeEx.getClass(), typeName)) {
-                    return true;
-                }
-            }
-            
-            if (actualException instanceof InterpreterException) {
-                InterpreterException interpEx = (InterpreterException) actualException;
-                if (interpEx.getExceptionClass() != null && catchClass != null) {
-                    if (catchClass.isAssignableFrom(interpEx.getExceptionClass())) {
-                        return true;
-                    }
-                }
-            }
-            
-            if (actualException instanceof Throwable) {
-                if (isExceptionTypeMatch(actualException.getClass(), typeName)) {
-                    return true;
-                }
+            // All catch-matching semantics live in ExceptionMatcher.
+            if (ExceptionMatcher.isCatchable(e, typeName, catchClass)) {
+                return true;
             }
         }
         return false;
-    }
-    
-    private boolean isExceptionTypeMatch(Class<?> exceptionClass, String typeName) {
-        if (ExceptionConstants.isAssignableFrom(typeName, exceptionClass)) {
-            return true;
-        }
-        
-        try {
-            Class<?> catchType = Class.forName(typeName.contains(".") ? typeName : "java.lang." + typeName);
-            return catchType.isAssignableFrom(exceptionClass);
-        } catch (ClassNotFoundException ex) {
-            return exceptionClass.getSimpleName().equals(typeName) ||
-                   exceptionClass.getName().contains(typeName);
-        }
     }
     
     @Override
@@ -538,7 +509,12 @@ public class StatementExecutor extends AbstractASTVisitor<Object> {
     @Override
     public Object visitSynchronizedStatement(SynchronizedStatement node) {
         Object lock = node.getLock().accept(interpreter.getExpressionEvaluator());
-        synchronized (lock != null ? lock : new Object()) {
+        if (lock == null) {
+            // Java throws NullPointerException for synchronized(null); silently using
+            // a fresh monitor object would turn this into a no-op lock.
+            throw new NullPointerException("Cannot synchronize on null");
+        }
+        synchronized (lock) {
             node.getBody().accept(this);
         }
         return null;
@@ -614,78 +590,24 @@ public class StatementExecutor extends AbstractASTVisitor<Object> {
             Object value = null;
             if (declarator.getInitializer() != null) {
                 value = declarator.getInitializer().accept(interpreter.getExpressionEvaluator());
-                
-                if (value instanceof Object[] && node.getType() != null) {
-                    String typeName = node.getType().getName();
-                    int arrayDims = node.getType().getArrayDimensions();
-                    
-                    if (arrayDims > 0) {
-                        Object[] objArr = (Object[]) value;
-                        
-                        switch (typeName) {
-                            case "int":
-                                int[] intArr = new int[objArr.length];
-                                for (int i = 0; i < objArr.length; i++) {
-                                    intArr[i] = objArr[i] != null ? ((Number) objArr[i]).intValue() : 0;
-                                }
-                                value = intArr;
-                                break;
-                            case "long":
-                                long[] longArr = new long[objArr.length];
-                                for (int i = 0; i < objArr.length; i++) {
-                                    longArr[i] = objArr[i] != null ? ((Number) objArr[i]).longValue() : 0L;
-                                }
-                                value = longArr;
-                                break;
-                            case "double":
-                                double[] doubleArr = new double[objArr.length];
-                                for (int i = 0; i < objArr.length; i++) {
-                                    doubleArr[i] = objArr[i] != null ? ((Number) objArr[i]).doubleValue() : 0.0;
-                                }
-                                value = doubleArr;
-                                break;
-                            case "float":
-                                float[] floatArr = new float[objArr.length];
-                                for (int i = 0; i < objArr.length; i++) {
-                                    floatArr[i] = objArr[i] != null ? ((Number) objArr[i]).floatValue() : 0.0f;
-                                }
-                                value = floatArr;
-                                break;
-                            case "boolean":
-                                boolean[] boolArr = new boolean[objArr.length];
-                                for (int i = 0; i < objArr.length; i++) {
-                                    boolArr[i] = objArr[i] != null && (Boolean) objArr[i];
-                                }
-                                value = boolArr;
-                                break;
-                            case "char":
-                                char[] charArr = new char[objArr.length];
-                                for (int i = 0; i < objArr.length; i++) {
-                                    charArr[i] = objArr[i] != null ? (Character) objArr[i] : '\0';
-                                }
-                                value = charArr;
-                                break;
-                            case "byte":
-                                byte[] byteArr = new byte[objArr.length];
-                                for (int i = 0; i < objArr.length; i++) {
-                                    byteArr[i] = objArr[i] != null ? ((Number) objArr[i]).byteValue() : 0;
-                                }
-                                value = byteArr;
-                                break;
-                            case "short":
-                                short[] shortArr = new short[objArr.length];
-                                for (int i = 0; i < objArr.length; i++) {
-                                    shortArr[i] = objArr[i] != null ? ((Number) objArr[i]).shortValue() : 0;
-                                }
-                                value = shortArr;
-                                break;
-                        }
-                    }
+                // Array conversions live in TypeConverter (single source of truth)
+                // instead of a duplicated switch for every primitive type.
+                if (node.getType() != null && node.getType().getArrayDimensions() > 0) {
+                    value = TypeConverter.convertToArray(value, arrayTypeFor(node.getType()));
                 }
             }
             interpreter.getCurrentEnv().defineVariable(declarator.getName(), value);
         }
         return null;
+    }
+
+    private Class<?> arrayTypeFor(Type type) {
+        int dimensions = type.getArrayDimensions();
+        Class<?> component = TypeConstants.getPrimitiveClass(type.getName());
+        if (component == null) {
+            component = Object.class;
+        }
+        return java.lang.reflect.Array.newInstance(component, new int[dimensions]).getClass();
     }
     
     @Override

@@ -1,6 +1,6 @@
 package cn.langlang.javanter.runtime.model;
 
-import cn.langlang.javanter.interpreter.ExecutionContext;
+import cn.langlang.javanter.runtime.ExecutionContext;
 import java.util.List;
 
 public interface Callable {

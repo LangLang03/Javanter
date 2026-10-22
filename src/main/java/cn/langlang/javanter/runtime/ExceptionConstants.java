@@ -76,6 +76,16 @@ public final class ExceptionConstants {
         EXCEPTION_CLASSES.put(NEGATIVE_ARRAY_SIZE_EXCEPTION_QUALIFIED, NegativeArraySizeException.class);
         EXCEPTION_CLASSES.put(ARRAY_STORE_EXCEPTION, ArrayStoreException.class);
         EXCEPTION_CLASSES.put(ARRAY_STORE_EXCEPTION_QUALIFIED, ArrayStoreException.class);
+        EXCEPTION_CLASSES.put(ILLEGAL_ACCESS_EXCEPTION, IllegalAccessException.class);
+        EXCEPTION_CLASSES.put(ILLEGAL_ACCESS_EXCEPTION_QUALIFIED, IllegalAccessException.class);
+        EXCEPTION_CLASSES.put(INVOCATION_TARGET_EXCEPTION, java.lang.reflect.InvocationTargetException.class);
+        EXCEPTION_CLASSES.put(INVOCATION_TARGET_EXCEPTION_QUALIFIED, java.lang.reflect.InvocationTargetException.class);
+        EXCEPTION_CLASSES.put(INTERRUPTED_EXCEPTION, InterruptedException.class);
+        EXCEPTION_CLASSES.put(INTERRUPTED_EXCEPTION_QUALIFIED, InterruptedException.class);
+        EXCEPTION_CLASSES.put(IO_EXCEPTION, java.io.IOException.class);
+        EXCEPTION_CLASSES.put(IO_EXCEPTION_QUALIFIED, java.io.IOException.class);
+        EXCEPTION_CLASSES.put(FILE_NOT_FOUND_EXCEPTION, java.io.FileNotFoundException.class);
+        EXCEPTION_CLASSES.put(FILE_NOT_FOUND_EXCEPTION_QUALIFIED, java.io.FileNotFoundException.class);
         EXCEPTION_CLASSES.put(THROWABLE, Throwable.class);
         EXCEPTION_CLASSES.put(THROWABLE_QUALIFIED, Throwable.class);
         EXCEPTION_CLASSES.put(ERROR, Error.class);

@@ -2,11 +2,11 @@ package cn.langlang.javanter.api;
 
 import cn.langlang.javanter.lexer.*;
 import cn.langlang.javanter.parser.*;
-import cn.langlang.javanter.parser.Modifier;
+import cn.langlang.javanter.ast.misc.Modifier;
 import cn.langlang.javanter.ast.misc.CompilationUnit;
 import cn.langlang.javanter.ast.type.Type;
 import cn.langlang.javanter.interpreter.*;
-import cn.langlang.javanter.interpreter.exception.InterpreterException;
+import cn.langlang.javanter.runtime.exception.InterpreterException;
 import cn.langlang.javanter.analyzer.StaticAnalyzer;
 import cn.langlang.javanter.runtime.environment.Environment;
 import cn.langlang.javanter.runtime.model.*;
@@ -376,31 +376,24 @@ public class JavaInterpreter {
         if (scriptClass == null) {
             throw new RuntimeException("Class not found: " + className);
         }
-        
-        RuntimeObject instance = new RuntimeObject(scriptClass);
-        
-        ScriptMethod constructor = scriptClass.getMethod(className, Arrays.asList(args));
-        if (constructor != null && constructor.isConstructor()) {
-            if (constructor instanceof NativeMethod) {
-                ((NativeMethod) constructor).getNativeImplementation().apply(new Object[]{instance});
-            }
-        }
-        
-        return instance;
+
+        List<Object> effectiveArgs = args != null ? Arrays.asList(args) : new ArrayList<>();
+        // Delegates to the same construction path as the `new` expression.
+        return interpreter.instantiate(scriptClass, effectiveArgs);
     }
     
     public Object invokeMethod(Object target, String methodName, Object... args) {
+        List<Object> effectiveArgs = args != null ? Arrays.asList(args) : new ArrayList<>();
         if (target instanceof RuntimeObject) {
             RuntimeObject obj = (RuntimeObject) target;
-            ScriptMethod method = obj.getScriptClass().getMethod(methodName, Arrays.asList(args));
-            if (method instanceof NativeMethod) {
-                Object[] fullArgs = new Object[args.length + 1];
-                fullArgs[0] = obj;
-                System.arraycopy(args, 0, fullArgs, 1, args.length);
-                return ((NativeMethod) method).getNativeImplementation().apply(fullArgs);
+            ScriptMethod method = obj.getScriptClass().getMethod(methodName, effectiveArgs);
+            if (method == null) {
+                throw new RuntimeException("Method not found: " + methodName);
             }
+            return interpreter.invokeMethod(obj, method, effectiveArgs);
         }
-        throw new RuntimeException("Cannot invoke method: " + methodName);
+        throw new RuntimeException("Cannot invoke method: " + methodName
+                + " on " + (target != null ? target.getClass().getName() : "null"));
     }
     
     public Object invokeStaticMethod(String className, String methodName, Object... args) {
@@ -411,7 +404,7 @@ public class JavaInterpreter {
         
         ScriptMethod method = scriptClass.getMethod(methodName, Arrays.asList(args));
         if (method instanceof NativeMethod) {
-            return ((NativeMethod) method).getNativeImplementation().apply(args);
+            return ((NativeMethod) method).getNativeImplementation().apply(null, args);
         }
         throw new RuntimeException("Method not found: " + methodName);
     }

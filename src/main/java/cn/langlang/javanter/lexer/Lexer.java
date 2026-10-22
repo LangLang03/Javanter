@@ -41,12 +41,14 @@ import java.util.*;
  * @author Javanter Development Team
  */
 public class Lexer {
-    private final String source;
-    private final List<Token> tokens;
-    private int start = 0;
-    private int current = 0;
-    private int line = 1;
-    private int column = 1;
+    // Package-private scanner state, shared with StringLiteralScanner.
+    final String source;
+    final List<Token> tokens;
+    int start = 0;
+    int current = 0;
+    int line = 1;
+    int column = 1;
+    private final StringLiteralScanner stringLiteralScanner;
     
     private static final Map<String, TokenType> keywords;
 
@@ -123,8 +125,12 @@ public class Lexer {
      * @param source The Java source code to tokenize
      */
     public Lexer(String source) {
-        this.source = source;
+        // JLS 3.3: Unicode escapes are translated before tokenization (everywhere,
+        // including identifiers and comments). Escaped backslashes must not trigger
+        // translation, hence the even/odd backslash-run handling.
+        this.source = StringLiteralScanner.preprocessUnicodeEscapes(source);
         this.tokens = new ArrayList<>();
+        this.stringLiteralScanner = new StringLiteralScanner(this);
     }
 
     /**
@@ -312,14 +318,8 @@ public class Lexer {
             case '~':
                 addToken(TokenType.TILDE);
                 break;
-            case '"':
-                if (match('"') && match('"')) {
-                    scanTextBlock();
-                } else {
-                    scanString();
-                }
-                break;
-            case '\'': scanChar(); break;
+            case '"': stringLiteralScanner.scanStringLiteral(); break;
+            case '\'': stringLiteralScanner.scanChar(); break;
             default:
                 if (isDigit(c)) {
                     scanNumber();
@@ -347,220 +347,6 @@ public class Lexer {
         }
     }
     
-    private void scanString() {
-        StringBuilder value = new StringBuilder();
-        while (peek() != '"' && !isAtEnd()) {
-            if (peek() == '\n') {
-                line++;
-                column = 1;
-            }
-            if (peek() == '\\') {
-                advance();
-                value.append(scanEscapeSequence());
-            } else {
-                value.append(advance());
-            }
-        }
-        if (isAtEnd()) {
-            throw new LexerException("Unterminated string at line " + line);
-        }
-        advance();
-        addToken(TokenType.STRING_LITERAL, value.toString());
-    }
-    
-    private void scanTextBlock() {
-        StringBuilder value = new StringBuilder();
-        
-        if (peek() == '\n') {
-            advance();
-            line++;
-            column = 1;
-        }
-        
-        int minIndent = Integer.MAX_VALUE;
-        List<String> lines = new ArrayList<>();
-        StringBuilder currentLine = new StringBuilder();
-        
-        while (true) {
-            if (isAtEnd()) {
-                throw new LexerException("Unterminated text block at line " + line);
-            }
-            
-            char c = peek();
-            
-            if (c == '"' && peekNext() == '"' && peekNextNext() == '"') {
-                String lineContent = currentLine.toString();
-                if (!lineContent.trim().isEmpty()) {
-                    lines.add(lineContent);
-                }
-                break;
-            }
-            
-            if (c == '\n') {
-                String lineContent = currentLine.toString();
-                int indent = calculateIndent(lineContent);
-                if (!lineContent.trim().isEmpty() && indent < minIndent) {
-                    minIndent = indent;
-                }
-                lines.add(lineContent);
-                currentLine = new StringBuilder();
-                advance();
-                line++;
-                column = 1;
-            } else if (c == '\\') {
-                advance();
-                if (peek() == '\n') {
-                    advance();
-                    line++;
-                    column = 1;
-                    while (peek() == ' ' || peek() == '\t') {
-                        advance();
-                    }
-                } else if (peek() == 's') {
-                    advance();
-                    currentLine.append(' ');
-                } else if (peek() == '"') {
-                    advance();
-                    currentLine.append('"');
-                } else if (peek() == '\'') {
-                    advance();
-                    currentLine.append('\'');
-                } else if (peek() == '\\') {
-                    advance();
-                    currentLine.append('\\');
-                } else {
-                    currentLine.append(scanEscapeSequence());
-                }
-            } else {
-                currentLine.append(advance());
-            }
-        }
-        
-        for (int i = 0; i < 3; i++) {
-            advance();
-        }
-        
-        StringBuilder result = new StringBuilder();
-        for (int i = 0; i < lines.size(); i++) {
-            String lineContent = lines.get(i);
-            if (!lineContent.trim().isEmpty()) {
-                result.append(stripIndent(lineContent, minIndent));
-            }
-            if (i < lines.size() - 1) {
-                result.append('\n');
-            }
-        }
-        
-        addToken(TokenType.STRING_LITERAL, result.toString());
-    }
-    
-    private int calculateIndent(String line) {
-        int indent = 0;
-        for (char c : line.toCharArray()) {
-            if (c == ' ') indent++;
-            else if (c == '\t') indent += 4;
-            else break;
-        }
-        return indent;
-    }
-    
-    private String stripIndent(String line, int minIndent) {
-        int removed = 0;
-        StringBuilder result = new StringBuilder();
-        for (char c : line.toCharArray()) {
-            if ((c == ' ' || c == '\t') && removed < minIndent) {
-                removed += (c == '\t' ? 4 : 1);
-            } else {
-                result.append(c);
-            }
-        }
-        return result.toString();
-    }
-    
-    private char peekNextNext() {
-        if (current + 2 >= source.length()) return '\0';
-        return source.charAt(current + 2);
-    }
-    
-    private void scanChar() {
-        char value;
-        if (peek() == '\\') {
-            advance();
-            value = scanEscapeSequence();
-        } else {
-            value = advance();
-        }
-        if (peek() != '\'') {
-            throw new LexerException("Unterminated character literal at line " + line);
-        }
-        advance();
-        addToken(TokenType.CHAR_LITERAL, value);
-    }
-
-    /**
-     * Scans and returns the character value for an escape sequence.
-     *
-     * <p>Supported escape sequences:</p>
-     * <ul>
-     *   <li>{@code \b} - Backspace</li>
-     *   <li>{@code \t} - Tab</li>
-     *   <li>{@code \n} - Newline</li>
-     *   <li>{@code \f} - Form feed</li>
-     *   <li>{@code \r} - Carriage return</li>
-     *   <li>{@code \"} - Double quote</li>
-     *   <li>{@code \'} - Single quote</li>
-     *   <li>{@code \\} - Backslash</li>
-     *   <li>{@code \0-7} - Octal escape (1-3 digits)</li>
-     *   <li>{@code \\uXXXX} - Unicode escape (4 hex digits)</li>
-     * </ul>
-     *
-     * @return The interpreted character value
-     * @throws LexerException if an invalid escape sequence is encountered
-     */
-    private char scanEscapeSequence() {
-        char c = advance();
-        switch (c) {
-            case 'b': return '\b';
-            case 't': return '\t';
-            case 'n': return '\n';
-            case 'f': return '\f';
-            case 'r': return '\r';
-            case '"': return '"';
-            case '\'': return '\'';
-            case '\\': return '\\';
-            case '0': case '1': case '2': case '3':
-            case '4': case '5': case '6': case '7':
-                return scanOctalEscape(c);
-            case 'u':
-                return scanUnicodeEscape();
-            default:
-                throw new LexerException("Invalid escape sequence: \\" + c + " at line " + line);
-        }
-    }
-    
-    private char scanOctalEscape(char first) {
-        int value = first - '0';
-        if (isOctalDigit(peek())) {
-            value = value * 8 + (advance() - '0');
-            if (isOctalDigit(peek()) && value <= 3) {
-                value = value * 8 + (advance() - '0');
-            }
-        }
-        return (char) value;
-    }
-    
-    private char scanUnicodeEscape() {
-        int value = 0;
-        for (int i = 0; i < 4; i++) {
-            char c = advance();
-            if (!isHexDigit(c)) {
-                throw new LexerException("Invalid unicode escape sequence at line " + line);
-            }
-            value = value * 16 + hexValue(c);
-        }
-        return (char) value;
-    }
-    
     private void scanNumber() {
         boolean isHex = false;
         boolean isBinary = false;
@@ -582,7 +368,8 @@ public class Lexer {
         }
         
         boolean isFloat = false;
-        if (peek() == '.' && isDigit(peekNext())) {
+        if (peek() == '.' && !isIdentifierStart(peekNext())) {
+            // Java allows a trailing dot: 1. (but not 1.foo, which is illegal anyway)
             isFloat = true;
             advance();
             while (isDigit(peek()) || peek() == '_') {
@@ -603,6 +390,11 @@ public class Lexer {
         
         String lexeme = source.substring(start, current).replace("_", "");
         
+        if (!isFloat && (peek() == 'f' || peek() == 'F' || peek() == 'd' || peek() == 'D')) {
+            // 1f / 1D are floating point literals without a decimal point.
+            isFloat = true;
+        }
+
         if (isFloat) {
             if (peek() == 'f' || peek() == 'F') {
                 advance();
@@ -624,10 +416,43 @@ public class Lexer {
     }
     
     private void scanHexNumber() {
+        boolean isFloat = false;
         while (isHexDigit(peek()) || peek() == '_') {
             advance();
         }
-        
+
+        if (peek() == '.') {
+            isFloat = true;
+            advance();
+            while (isHexDigit(peek()) || peek() == '_') {
+                advance();
+            }
+        }
+        if (peek() == 'p' || peek() == 'P') {
+            isFloat = true;
+            advance();
+            if (peek() == '+' || peek() == '-') {
+                advance();
+            }
+            while (isDigit(peek()) || peek() == '_') {
+                advance();
+            }
+        }
+
+        if (isFloat) {
+            String floatLexeme = source.substring(start, current).replace("_", "");
+            if (peek() == 'f' || peek() == 'F') {
+                advance();
+                addToken(TokenType.FLOAT_LITERAL, Float.parseFloat(floatLexeme));
+            } else {
+                if (peek() == 'd' || peek() == 'D') {
+                    advance();
+                }
+                addToken(TokenType.DOUBLE_LITERAL, Double.parseDouble(floatLexeme));
+            }
+            return;
+        }
+
         String lexeme = source.substring(start, current);
         String hexValue = lexeme.replace("_", "").substring(2);
         
@@ -664,6 +489,16 @@ public class Lexer {
         while (isAlphaNumeric(peek())) {
             advance();
         }
+        // "non-sealed" is the only keyword containing '-'
+        if (current - start == 3 && source.startsWith("non", start)
+                && peek() == '-' && source.startsWith("sealed", current + 1)) {
+            advance();
+            for (int i = 0; i < "sealed".length(); i++) {
+                advance();
+            }
+            addToken(TokenType.NON_SEALED);
+            return;
+        }
         
         String text = source.substring(start, current);
         TokenType type = keywords.get(text);
@@ -682,16 +517,16 @@ public class Lexer {
         addToken(type);
     }
     
-    private boolean isAtEnd() {
+    boolean isAtEnd() {
         return current >= source.length();
     }
     
-    private char advance() {
+    char advance() {
         column++;
         return source.charAt(current++);
     }
     
-    private boolean match(char expected) {
+    boolean match(char expected) {
         if (isAtEnd()) return false;
         if (source.charAt(current) != expected) return false;
         current++;
@@ -699,16 +534,20 @@ public class Lexer {
         return true;
     }
     
-    private char peek() {
+    char peek() {
         if (isAtEnd()) return '\0';
         return source.charAt(current);
     }
     
-    private char peekNext() {
+    char peekNext() {
         if (current + 1 >= source.length()) return '\0';
         return source.charAt(current + 1);
     }
     
+    private boolean isIdentifierStart(char c) {
+        return Character.isJavaIdentifierStart(c);
+    }
+
     private boolean isDigit(char c) {
         return c >= '0' && c <= '9';
     }
@@ -717,11 +556,11 @@ public class Lexer {
         return c >= '0' && c <= '7';
     }
     
-    private boolean isHexDigit(char c) {
+    boolean isHexDigit(char c) {
         return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
     }
     
-    private int hexValue(char c) {
+    int hexValue(char c) {
         if (c >= '0' && c <= '9') return c - '0';
         if (c >= 'a' && c <= 'f') return c - 'a' + 10;
         return c - 'A' + 10;
@@ -735,11 +574,11 @@ public class Lexer {
         return isAlpha(c) || isDigit(c);
     }
     
-    private void addToken(TokenType type) {
+    void addToken(TokenType type) {
         addToken(type, null);
     }
     
-    private void addToken(TokenType type, Object literal) {
+    void addToken(TokenType type, Object literal) {
         String lexeme = source.substring(start, current);
         tokens.add(new Token(type, lexeme, literal, line, column - lexeme.length()));
     }

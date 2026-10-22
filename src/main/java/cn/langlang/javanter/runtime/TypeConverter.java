@@ -1,7 +1,9 @@
-package cn.langlang.javanter.interpreter;
+package cn.langlang.javanter.runtime;
 
 import cn.langlang.javanter.runtime.TypeConstants;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 public final class TypeConverter {
@@ -156,5 +158,53 @@ public final class TypeConverter {
     
     public static boolean isUnboxingConversion(Class<?> from, Class<?> to) {
         return WRAPPER_TO_PRIMITIVE.get(from) == to;
+    }
+
+    /**
+     * Converts a script-side collection/array value to the requested host array type.
+     *
+     * <p>This is the single place that knows how to turn a {@code List}, an
+     * {@code Object[]} or an already-typed array into a primitive or reference array,
+     * replacing the duplicated switches that existed in the statement executor and
+     * the reflection bridges.</p>
+     *
+     * @param value     the value to convert (may be null)
+     * @param arrayType the target array class, e.g. {@code int[].class}
+     * @return the converted array, or the original value if no conversion applies
+     */
+    public static Object convertToArray(Object value, Class<?> arrayType) {
+        if (value == null || arrayType == null || !arrayType.isArray()) {
+            return value;
+        }
+        if (arrayType.isInstance(value)) {
+            return value;
+        }
+
+        List<?> source;
+        if (value instanceof List) {
+            source = (List<?>) value;
+        } else if (value.getClass().isArray()) {
+            int length = java.lang.reflect.Array.getLength(value);
+            List<Object> elements = new ArrayList<>(length);
+            for (int i = 0; i < length; i++) {
+                elements.add(java.lang.reflect.Array.get(value, i));
+            }
+            source = elements;
+        } else {
+            return value;
+        }
+
+        Class<?> componentType = arrayType.getComponentType();
+        Object target = java.lang.reflect.Array.newInstance(componentType, source.size());
+        for (int i = 0; i < source.size(); i++) {
+            Object element = source.get(i);
+            if (componentType.isArray() && !componentType.isInstance(element)) {
+                element = convertToArray(element, componentType);
+            } else {
+                element = convertToType(element, componentType);
+            }
+            java.lang.reflect.Array.set(target, i, element);
+        }
+        return target;
     }
 }

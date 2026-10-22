@@ -6,7 +6,7 @@ import cn.langlang.javanter.ast.statement.*;
 import cn.langlang.javanter.ast.type.Type;
 import cn.langlang.javanter.ast.type.TypeArgument;
 import cn.langlang.javanter.ast.type.TypeParameter;
-import cn.langlang.javanter.parser.Modifier;
+import cn.langlang.javanter.ast.misc.Modifier;
 import cn.langlang.javanter.runtime.model.*;
 import java.util.*;
 

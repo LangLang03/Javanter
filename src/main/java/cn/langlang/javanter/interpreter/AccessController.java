@@ -1,6 +1,6 @@
 package cn.langlang.javanter.interpreter;
 
-import cn.langlang.javanter.parser.Modifier;
+import cn.langlang.javanter.ast.misc.Modifier;
 import cn.langlang.javanter.runtime.environment.Environment;
 import cn.langlang.javanter.runtime.model.ScriptClass;
 import cn.langlang.javanter.runtime.model.ScriptField;
@@ -20,7 +20,7 @@ public final class AccessController {
         }
         
         if (isPrivate(modifiers)) {
-            if (currentClass == targetClass) {
+            if (targetClass != null && targetClass.equals(currentClass)) {
                 return;
             }
             throw new RuntimeException("Cannot access private method '" + method.getName() + 
@@ -28,7 +28,7 @@ public final class AccessController {
         }
         
         if (isProtected(modifiers)) {
-            if (currentClass == targetClass) {
+            if (targetClass != null && targetClass.equals(currentClass)) {
                 return;
             }
             if (currentClass != null && isSubclassOf(currentClass, targetClass)) {
@@ -60,7 +60,7 @@ public final class AccessController {
         }
         
         if (isPrivate(modifiers)) {
-            if (currentClass == targetClass) {
+            if (targetClass != null && targetClass.equals(currentClass)) {
                 return;
             }
             throw new RuntimeException("Cannot access private field '" + field.getName() + 
@@ -68,7 +68,7 @@ public final class AccessController {
         }
         
         if (isProtected(modifiers)) {
-            if (currentClass == targetClass) {
+            if (targetClass != null && targetClass.equals(currentClass)) {
                 return;
             }
             if (currentClass != null && isSubclassOf(currentClass, targetClass)) {
@@ -131,7 +131,7 @@ public final class AccessController {
     private static boolean isSubclassOf(ScriptClass subclass, ScriptClass superclass) {
         ScriptClass current = subclass;
         while (current != null) {
-            if (current == superclass) {
+            if (current.equals(superclass)) {
                 return true;
             }
             current = current.getSuperClass();
@@ -166,11 +166,11 @@ public final class AccessController {
         if (isPublic(modifiers)) return true;
         
         if (isPrivate(modifiers)) {
-            return fromClass == targetClass;
+            return targetClass != null && targetClass.equals(fromClass);
         }
         
         if (isProtected(modifiers)) {
-            if (fromClass == targetClass) return true;
+            if (targetClass != null && targetClass.equals(fromClass)) return true;
             if (isSubclassOf(fromClass, targetClass)) return true;
             return isSamePackage(fromClass, targetClass);
         }
@@ -185,11 +185,11 @@ public final class AccessController {
         if (isPublic(modifiers)) return true;
         
         if (isPrivate(modifiers)) {
-            return fromClass == targetClass;
+            return targetClass != null && targetClass.equals(fromClass);
         }
         
         if (isProtected(modifiers)) {
-            if (fromClass == targetClass) return true;
+            if (targetClass != null && targetClass.equals(fromClass)) return true;
             if (isSubclassOf(fromClass, targetClass)) return true;
             return isSamePackage(fromClass, targetClass);
         }

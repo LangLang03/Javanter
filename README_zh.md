@@ -7,9 +7,12 @@
 
 ## 功能特性
 
-- **Java 17 语法支持**: 完整支持记录类、密封类、模式匹配、switch 表达式、文本块、var 关键字等现代 Java 特性
+- **Java 17 语法支持**：完整支持记录类（紧凑/显式构造器、实例方法、可变参数组件）、密封类、模式匹配、switch 表达式、文本块、var 关键字等现代 Java 特性（`module-info.java` 模块声明不参与解释执行）
 - **Java 8+ 特性**: Lambda 表达式 (`x -> x * 2`) 和方法引用 (`String::compareTo`)
 - **完整泛型系统**: 类型擦除、桥接方法生成、类型推断
+- **脚本反射**: 对脚本类的 `Class`/`Method`/`Field`/`Constructor` 反射，支持
+  declared/inherited 区分、参数与泛型元数据、注解（动态代理）、record/enum/sealed 元数据、
+  反射调用与构造
 - **注解处理**: 内置 Lombok 风格注解处理器 (`@Data` 自动生成 getter/setter)
 - **静态分析**: 执行前检查变量未定义、静态上下文错误等
 - **Android 支持**: 可在 Android 运行环境运行，支持 DEX 文件扫描
@@ -50,27 +53,59 @@ interpreter.execute("List<Integer> nums = Arrays.asList(1, 2, 3); nums.forEach(x
 
 ```
 Javanter
-  ├── lexer/          词法分析，Token 生成
-  ├── parser/         递归下降解析器，Pratt 解析器
-  ├── ast/            完整的 AST 节点定义
+  ├── lexer/          词法分析、Token 生成
+  ├── parser/         递归下降解析器、Pratt 解析器
+  │     ├── StatementParser / TypeDeclarationParser
+  │     ├── ExpressionParser / NewExpressionParser
+  │     └── DeclarationParser
+  ├── ast/            完整 AST 节点定义
   ├── interpreter/     核心执行引擎
-  │     ├── evaluator/   表达式求值
-  │     ├── executor/    语句和声明执行
+  │     ├── evaluator/   表达式求值（ExpressionEvaluator + InvocationEvaluator、
+  │     │                FieldAccessEvaluator、AnonymousClassFactory、TypeCoercion、
+  │     │                ArrayFactory、Operators）
+  │     ├── executor/    语句/声明执行（StatementExecutor、DeclarationExecutor +
+  │     │                枚举/记录处理器 + DeclarationValidator）
   │     ├── exception/   控制流异常
-  │     ├── AccessController.java  访问控制检查
-  │     └── TypeConverter.java     类型转换工具
+  │     ├── ClassInitializer.java     类初始化 / main 查找
+  │     ├── ClassPathScanner.java     类路径 / JAR / Android DEX 扫描
+  │     ├── ValueConversions.java     基本值转换
+  │     ├── AccessController.java     访问控制
+  │     └── TypeConverter.java        类型/数组转换
   ├── runtime/
-  │     ├── model/       运行时对象、ScriptClass、ScriptMethod
+  │     ├── model/       运行时模型（ScriptClass + MethodResolver + TypeMatcher）
   │     ├── environment/  作用域链环境
   │     ├── nativesupport/ Java 标准库桥接
-  │     │     ├── MethodBuilder.java    方法注册构建器
-  │     │     └── ReflectionInvoker.java 反射调用工具
-  │     ├── TypeConstants.java    类型常量定义
-  │     ├── ExceptionConstants.java 异常常量定义
+  │     │     ├── StandardLibrary.java          方法分派门面
+  │     │     ├── NativeMethodRegistrar.java    内置方法注册表
+  │     │     ├── LambdaSupport.java            lambda / 方法引用支持
+  │     │     ├── ThreadFactory.java            脚本驱动的宿主线程
+  │     │     ├── HostObjectFactory.java        反射创建宿主对象
+  │     │     ├── ReflectionMemberDispatcher.java 反射值对象分派
+  │     │     ├── ReflectionInvoker.java        反射调用桥
+  │     │     └── MethodBuilder.java            方法注册构建器
+  │     ├── TypeConstants.java    类型常量
+  │     ├── ExceptionConstants.java 异常常量
+  │     ├── ExceptionMatcher.java     异常匹配（唯一入口）
+  │     ├── DeepValues.java       脚本值结构相等/哈希
   │     └── NumericUtils.java     数值运算工具
-  ├── analyzer/       静态代码分析
+  ├── analyzer/       静态代码分析（StaticAnalyzer + AnalyzerState）
   └── annotation/     注解处理框架
 ```
+
+#### 组件边界
+
+- **没有任何源文件超过 800 行**；`ArchitectureGuardTest` 会在超标时让构建失败。
+- 前端（`lexer`、`parser`、`ast`）不依赖 `interpreter` / `runtime`。
+- 表达式求值不依赖语句执行。
+- 拆分出的组件通过显式回调（`MethodDispatcher`、`Function<Expression,Object>`）通信，
+  不再反向持有原上帝类。
+- 重载解析、类型判定、异常匹配、结构相等、访问控制、数值/数组转换各自只有一份实现。
+- Native 实现显式使用 `BiFunction<Object target, Object[] args, Object>` 契约
+  （不再有隐式的 `args[0] = this`）。
+- `runtime` 包不依赖 `interpreter`/`parser`，通过 `ExecutionContext`/`ExecutionEngine`
+  SPI 与执行引擎交互。
+- `ScriptClass`/`ScriptMethod` 暴露的集合为只读视图。
+
 
 ### Lexer（词法分析器）
 

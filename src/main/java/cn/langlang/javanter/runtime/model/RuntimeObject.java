@@ -1,6 +1,6 @@
 package cn.langlang.javanter.runtime.model;
 
-import cn.langlang.javanter.interpreter.Interpreter;
+import cn.langlang.javanter.runtime.ExecutionContext;
 import java.util.*;
 
 /**
@@ -27,18 +27,21 @@ import java.util.*;
  * @author Javanter Development Team
  */
 public class RuntimeObject {
-    private static final ThreadLocal<Interpreter> currentInterpreter = new ThreadLocal<>();
+    private static final ThreadLocal<ExecutionContext> currentContext = new ThreadLocal<>();
     
     private final ScriptClass scriptClass;
     private final Map<String, Object> fields;
     private Map<String, Object> capturedVariables;
+    /** Backing host instance for script objects that extend a host class. */
+    private Object hostObject;
     
-    public static void setCurrentInterpreter(Interpreter interpreter) {
-        currentInterpreter.set(interpreter);
+    /** Binds the execution context for the current thread. */
+    public static void setCurrentContext(ExecutionContext context) {
+        currentContext.set(context);
     }
-    
-    public static Interpreter getCurrentInterpreter() {
-        return currentInterpreter.get();
+
+    public static ExecutionContext getCurrentContext() {
+        return currentContext.get();
     }
     
     public RuntimeObject(ScriptClass scriptClass) {
@@ -48,6 +51,12 @@ public class RuntimeObject {
     }
     
     public ScriptClass getScriptClass() { return scriptClass; }
+
+    public Object getHostObject() { return hostObject; }
+
+    public void setHostObject(Object hostObject) { this.hostObject = hostObject; }
+
+    public boolean hasHostObject() { return hostObject != null; }
     
     public Object getField(String name) {
         return fields.get(name);
@@ -86,17 +95,20 @@ public class RuntimeObject {
      * @throws RuntimeException if no interpreter is available or method is not found
      */
     public Object invokeMethod(String methodName, List<Object> args) {
-        Interpreter interpreter = currentInterpreter.get();
+        ExecutionContext interpreter = currentContext.get();
         if (interpreter == null) {
-            throw new RuntimeException("No interpreter available for method invocation");
+            throw new RuntimeException("No execution context available for method invocation");
         }
-        
-        ScriptMethod method = scriptClass.getMethod(methodName, args != null ? args : Collections.emptyList());
+
+        // Normalise a null argument list once: the lookup and the invocation below
+        // must use the same value, otherwise args.size() NPEs inside the interpreter.
+        List<Object> effectiveArgs = args != null ? args : Collections.emptyList();
+        ScriptMethod method = scriptClass.getMethod(methodName, effectiveArgs);
         if (method == null) {
             throw new RuntimeException("Method " + methodName + " not found");
         }
         
-        return interpreter.invokeMethod(this, method, args);
+        return interpreter.invokeMethod(this, method, effectiveArgs);
     }
     
     /**
@@ -115,13 +127,13 @@ public class RuntimeObject {
     @Override
     public String toString() {
         if (scriptClass instanceof ScriptEnum) {
-            Object name = fields.get("name");
+            Object name = fields.get(ScriptEnum.NAME_FIELD);
             if (name != null) {
                 return name.toString();
             }
         }
         
-        Interpreter interpreter = currentInterpreter.get();
+        ExecutionContext interpreter = currentContext.get();
         if (interpreter != null) {
             ScriptMethod toStringMethod = scriptClass.getMethod("toString", Collections.emptyList());
             if (toStringMethod != null) {

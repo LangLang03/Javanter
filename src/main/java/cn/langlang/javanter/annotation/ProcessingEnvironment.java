@@ -137,19 +137,13 @@ public class ProcessingEnvironment {
         ProcessingContext context = new ProcessingContext(
             ProcessingContext.TYPE, classDecl, null, null, scriptClass, this);
         
+        // Each annotation is processed exactly once; the previous implementation ran
+        // the full loop twice, registering every generated member twice.
+        Set<String> processedAnnotations = new HashSet<>();
         for (Annotation ann : classDecl.getAnnotations()) {
-            List<AbstractAnnotationProcessor> processors =
-                getProcessorsForAnnotationAndElement(ann.getTypeName(), ProcessingContext.TYPE);
-            for (AbstractAnnotationProcessor processor : processors) {
-                ProcessingContext annContext = new ProcessingContext(
-                    ProcessingContext.TYPE, classDecl, null, ann, scriptClass, this);
-                processor.onStart(annContext);
-                processor.process(annContext);
-                processor.onEnd(annContext);
+            if (!processedAnnotations.add(ann.getTypeName())) {
+                continue;
             }
-        }
-        
-        for (Annotation ann : classDecl.getAnnotations()) {
             List<AbstractAnnotationProcessor> processors =
                 getProcessorsForAnnotationAndElement(ann.getTypeName(), ProcessingContext.TYPE);
             for (AbstractAnnotationProcessor processor : processors) {

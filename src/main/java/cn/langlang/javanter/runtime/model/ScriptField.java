@@ -3,7 +3,7 @@ package cn.langlang.javanter.runtime.model;
 import cn.langlang.javanter.ast.expression.Expression;
 import cn.langlang.javanter.ast.type.Type;
 import cn.langlang.javanter.ast.misc.Annotation;
-import cn.langlang.javanter.parser.Modifier;
+import cn.langlang.javanter.ast.misc.Modifier;
 import java.util.*;
 
 public class ScriptField {

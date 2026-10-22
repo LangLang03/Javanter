@@ -3,25 +3,28 @@ package cn.langlang.javanter.ast.statement;
 import cn.langlang.javanter.ast.base.ASTVisitor;
 import cn.langlang.javanter.ast.expression.Expression;
 import cn.langlang.javanter.lexer.Token;
+import java.util.List;
 
 public class ForStatement extends Statement {
-    private final Statement init;
+    private final List<Statement> inits;
     private final Expression condition;
-    private final Expression update;
+    private final List<Expression> updates;
     private final Statement body;
     
-    public ForStatement(Token token, Statement init, Expression condition, 
-                       Expression update, Statement body) {
+    public ForStatement(Token token, List<Statement> inits, Expression condition,
+                       List<Expression> updates, Statement body) {
         super(token);
-        this.init = init;
+        this.inits = inits;
         this.condition = condition;
-        this.update = update;
+        this.updates = updates;
         this.body = body;
     }
     
-    public Statement getInit() { return init; }
+    /** Initializers (Java allows a variable declaration or a comma-separated expression list). */
+    public List<Statement> getInits() { return inits; }
     public Expression getCondition() { return condition; }
-    public Expression getUpdate() { return update; }
+    /** Update expressions (Java allows a comma-separated list). */
+    public List<Expression> getUpdates() { return updates; }
     public Statement getBody() { return body; }
     
     @Override

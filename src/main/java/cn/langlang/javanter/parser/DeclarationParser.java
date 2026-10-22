@@ -145,7 +145,7 @@ public class DeclarationParser {
         }
         
         Type type = typeParser.parseType();
-        String name = reader.consume(TokenType.IDENTIFIER, "Expected member name").getLexeme();
+        String name = expressionParser.consumeIdentifier("Expected member name");
         
         if (reader.match(TokenType.LPAREN)) {
             return parseMethodDeclaration(type, name, modifiers, annotations, typeParameters);
@@ -253,7 +253,7 @@ public class DeclarationParser {
         }
         boolean isVarArgs = reader.match(TokenType.ELLIPSIS);
         
-        String name = reader.consume(TokenType.IDENTIFIER, "Expected parameter name").getLexeme();
+        String name = expressionParser.consumeIdentifier("Expected parameter name");
         
         return new ParameterDeclaration(reader.previous(), modifiers, type, name, isVarArgs, annotations);
     }
@@ -318,7 +318,7 @@ public class DeclarationParser {
         }
         
         Type type = typeParser.parseType();
-        String name = reader.consume(TokenType.IDENTIFIER, "Expected member name").getLexeme();
+        String name = expressionParser.consumeIdentifier("Expected member name");
         
         if (reader.match(TokenType.LPAREN)) {
             return parseMethodDeclaration(type, name, modifiers, annotations, typeParameters);
@@ -498,15 +498,18 @@ public class DeclarationParser {
         List<MethodDeclaration> methods = new ArrayList<>();
         List<FieldDeclaration> staticFields = new ArrayList<>();
         List<TypeDeclaration> nestedTypes = new ArrayList<>();
+        List<ConstructorDeclaration> constructors = new ArrayList<>();
         
         while (!reader.check(TokenType.RBRACE) && !reader.check(TokenType.EOF)) {
-            ASTNode member = parseRecordMember();
+            ASTNode member = parseRecordMember(name, components);
             if (member instanceof MethodDeclaration) {
                 methods.add((MethodDeclaration) member);
             } else if (member instanceof FieldDeclaration) {
                 staticFields.add((FieldDeclaration) member);
             } else if (member instanceof TypeDeclaration) {
                 nestedTypes.add((TypeDeclaration) member);
+            } else if (member instanceof ConstructorDeclaration) {
+                constructors.add((ConstructorDeclaration) member);
             }
         }
         
@@ -514,28 +517,49 @@ public class DeclarationParser {
         
         return new RecordDeclaration(token, name, modifiers, annotations, typeParameters,
                                     components, implementsInterfaces, methods,
-                                    staticFields, nestedTypes);
+                                    staticFields, nestedTypes, constructors);
     }
     
     private RecordDeclaration.RecordComponent parseRecordComponent() {
         List<Annotation> annotations = modifierAndAnnotationParser.parseAnnotations();
         Type type = typeParser.parseType();
+        boolean varArgs = reader.match(TokenType.ELLIPSIS);
+        if (varArgs) {
+            type = new Type(type.getToken(), type.getName(), type.getTypeArguments(),
+                    type.getArrayDimensions() + 1, type.getAnnotations());
+        }
         List<Annotation> componentAnnotations = modifierAndAnnotationParser.parseAnnotations();
         String name = reader.consume(TokenType.IDENTIFIER, "Expected component name").getLexeme();
-        return new RecordDeclaration.RecordComponent(annotations, type, name, componentAnnotations);
+        return new RecordDeclaration.RecordComponent(annotations, type, name,
+                componentAnnotations, varArgs);
     }
     
-    private ASTNode parseRecordMember() {
+    private ASTNode parseRecordMember(String recordName,
+                                      List<RecordDeclaration.RecordComponent> components) {
         List<Annotation> annotations = modifierAndAnnotationParser.parseAnnotations();
         int modifiers = modifierAndAnnotationParser.parseModifiers();
-        
-        if ((modifiers & Modifier.STATIC) == 0) {
-            throw new Parser.ParseError(reader.peek(), "Record members must be static");
-        }
         
         if (reader.check(TokenType.CLASS) || reader.check(TokenType.INTERFACE) || 
             reader.check(TokenType.ENUM) || reader.check(TokenType.RECORD) || reader.check(TokenType.AT)) {
             return parseTypeDeclaration();
+        }
+
+        // Constructors: compact (R { ... }) or canonical (R(...) { ... }).
+        if (RecordSyntax.isConstructorStart(reader, recordName)) {
+            Token constructorToken = reader.peek();
+            if (reader.checkNext(TokenType.LBRACE)
+                    || reader.checkNext(TokenType.THROWS)) {
+                reader.advance();
+                List<Type> exceptionTypes = new ArrayList<>();
+                if (reader.match(TokenType.THROWS)) {
+                    exceptionTypes = typeParser.parseTypeList();
+                }
+                reader.consume(TokenType.LBRACE, "Expected '{' before compact constructor body");
+                BlockStatement body = statementParser.parseBlock();
+                return RecordSyntax.compactConstructor(constructorToken, modifiers, recordName,
+                        components, body, annotations, exceptionTypes);
+            }
+            return parseConstructorDeclaration(recordName, modifiers, annotations);
         }
         
         List<TypeParameter> typeParameters = new ArrayList<>();
@@ -544,14 +568,20 @@ public class DeclarationParser {
         }
         
         Type type = typeParser.parseType();
-        String name = reader.consume(TokenType.IDENTIFIER, "Expected member name").getLexeme();
+        String name = expressionParser.consumeIdentifier("Expected member name");
         
         if (reader.match(TokenType.LPAREN)) {
             return parseMethodDeclaration(type, name, modifiers, annotations, typeParameters);
         }
-        
+
+        if ((modifiers & Modifier.STATIC) == 0) {
+            throw new Parser.ParseError(reader.peek(),
+                    "Instance fields are not allowed in a record (only static fields)");
+        }
         return parseFieldDeclaration(type, name, modifiers, annotations);
     }
+    
+    
     
     private boolean checkIdentifier() {
         return reader.check(TokenType.IDENTIFIER);

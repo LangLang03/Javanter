@@ -5,7 +5,7 @@ import cn.langlang.javanter.ast.expression.Expression;
 import cn.langlang.javanter.ast.expression.IdentifierExpression;
 import cn.langlang.javanter.ast.expression.MethodReferenceExpression;
 import cn.langlang.javanter.ast.type.Type;
-import cn.langlang.javanter.interpreter.ExecutionContext;
+import cn.langlang.javanter.runtime.ExecutionContext;
 import cn.langlang.javanter.runtime.environment.Environment;
 import java.util.ArrayList;
 import java.util.List;

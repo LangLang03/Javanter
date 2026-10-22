@@ -1,18 +1,13 @@
 package cn.langlang.javanter.runtime.model;
 
 import cn.langlang.javanter.ast.declaration.InitializerBlock;
-import cn.langlang.javanter.ast.declaration.ParameterDeclaration;
 import cn.langlang.javanter.ast.declaration.TypeDeclaration;
 import cn.langlang.javanter.ast.type.Type;
 import cn.langlang.javanter.ast.type.TypeParameter;
-import cn.langlang.javanter.runtime.ExecutionContext;
 import cn.langlang.javanter.ast.misc.Modifier;
-import cn.langlang.javanter.runtime.TypeConstants;
 import cn.langlang.javanter.runtime.environment.Environment;
 import cn.langlang.javanter.runtime.generics.*;
-import cn.langlang.javanter.runtime.nativesupport.NativeMethod;
 import java.util.*;
-import java.util.function.BiFunction;
 
 /**
  * Represents a class definition during interpretation.
@@ -50,7 +45,7 @@ public class ScriptClass implements java.lang.reflect.Type {
     private static final int MATCH_SCORE_WIDENING = 2;
     private static final int MATCH_SCORE_COMPATIBLE = 1;
     private static final int MATCH_SCORE_NONE = -1;
-    
+
     private final String name;
     private final String qualifiedName;
     private final int modifiers;
@@ -61,10 +56,19 @@ public class ScriptClass implements java.lang.reflect.Type {
     private final List<ScriptMethod> constructors;
     private final List<InitializerBlock> staticInitializers;
     private final List<InitializerBlock> instanceInitializers;
+    /** Initialization states used by {@code ClassInitializer} (JLS 12.4.2). */
+    public static final int UNINITIALIZED = 0;
+    public static final int INITIALIZING = 1;
+    public static final int INITIALIZED = 2;
+    public static final int ERRONEOUS = 3;
+
     private final TypeDeclaration astNode;
-    private boolean initialized;
+    private volatile int initState = UNINITIALIZED;
+    /** Thread currently running the initializers; used to detect re-entrancy. */
+    private volatile Thread initializingThread;
     private ScriptClass enclosingClass;
-    
+    private List<cn.langlang.javanter.ast.base.ASTNode> instanceMemberOrder = new ArrayList<>();
+
     private List<TypeParameter> typeParameters;
     private GenericClassInfo genericInfo;
     private Map<String, GenericType> typeBindings;
@@ -72,8 +76,8 @@ public class ScriptClass implements java.lang.reflect.Type {
     private List<ScriptClass> nestedTypes;
     private Map<String, Object> staticFieldValues;
     private Environment environment;
-    
-    public ScriptClass(String name, String qualifiedName, int modifiers, 
+
+    public ScriptClass(String name, String qualifiedName, int modifiers,
                       ScriptClass superClass, List<ScriptClass> interfaces,
                       TypeDeclaration astNode) {
         this.name = name;
@@ -87,14 +91,13 @@ public class ScriptClass implements java.lang.reflect.Type {
         this.staticInitializers = new ArrayList<>();
         this.instanceInitializers = new ArrayList<>();
         this.astNode = astNode;
-        this.initialized = false;
         this.typeParameters = new ArrayList<>();
         this.typeBindings = new LinkedHashMap<>();
         this.permittedSubtypes = new ArrayList<>();
         this.nestedTypes = new ArrayList<>();
         this.staticFieldValues = new LinkedHashMap<>();
     }
-    
+
     public String getName() { return name; }
     public String getQualifiedName() { return qualifiedName; }
     public int getModifiers() { return modifiers; }
@@ -106,9 +109,12 @@ public class ScriptClass implements java.lang.reflect.Type {
     public List<InitializerBlock> getStaticInitializers() { return Collections.unmodifiableList(staticInitializers); }
     public List<InitializerBlock> getInstanceInitializers() { return Collections.unmodifiableList(instanceInitializers); }
     public TypeDeclaration getAstNode() { return astNode; }
-    public boolean isInitialized() { return initialized; }
+    public int getInitState() { return initState; }
+    public void setInitState(int initState) { this.initState = initState; }
+    public Thread getInitializingThread() { return initializingThread; }
+    public void setInitializingThread(Thread thread) { this.initializingThread = thread; }
     public ScriptClass getEnclosingClass() { return enclosingClass; }
-    
+
     public List<TypeParameter> getTypeParameters() { return Collections.unmodifiableList(typeParameters); }
     public GenericClassInfo getGenericInfo() { return genericInfo; }
     public Map<String, GenericType> getTypeBindings() { return typeBindings; }
@@ -117,40 +123,39 @@ public class ScriptClass implements java.lang.reflect.Type {
     public List<ScriptClass> getNestedTypes() { return Collections.unmodifiableList(nestedTypes); }
     public void addNestedType(ScriptClass nestedType) { if (nestedType != null) nestedTypes.add(nestedType); }
     public Map<String, Object> getStaticFieldValues() { return Collections.unmodifiableMap(staticFieldValues); }
+    /** Used by {@link ScriptClassBuilder} when registering a static field value. */
+    void putStaticFieldValue(String name, Object value) { staticFieldValues.put(name, value); }
+
     public Environment getEnvironment() { return environment; }
     public void setEnvironment(Environment environment) { this.environment = environment; }
-    
-    public void setInitialized(boolean initialized) {
-        this.initialized = initialized;
-    }
-    
+
     public void setEnclosingClass(ScriptClass enclosingClass) {
         this.enclosingClass = enclosingClass;
     }
-    
+
     public void setTypeParameters(List<TypeParameter> typeParameters) {
         this.typeParameters = typeParameters != null ? new ArrayList<>(typeParameters) : new ArrayList<>();
     }
-    
+
     public void setGenericInfo(GenericClassInfo genericInfo) {
         this.genericInfo = genericInfo;
     }
-    
+
     public void bindTypeParameter(String name, GenericType type) {
         typeBindings.put(name, type);
         if (genericInfo != null) {
             genericInfo.bindTypeVariable(name, type);
         }
     }
-    
+
     public GenericType getTypeBinding(String name) {
         return typeBindings.get(name);
     }
-    
+
     public boolean isGenericClass() {
         return typeParameters != null && !typeParameters.isEmpty();
     }
-    
+
     public ScriptClass withTypeBindings(Map<String, GenericType> bindings) {
         ScriptClass copy = new ScriptClass(name, qualifiedName, modifiers, superClass, interfaces, astNode);
         copy.fields.putAll(this.fields);
@@ -162,7 +167,10 @@ public class ScriptClass implements java.lang.reflect.Type {
         copy.constructors.addAll(this.constructors);
         copy.staticInitializers.addAll(this.staticInitializers);
         copy.instanceInitializers.addAll(this.instanceInitializers);
-        copy.initialized = this.initialized;
+        // A generic view of a class is only initialized if the original already was;
+        // an in-progress state must not be carried over (it would look like another
+        // thread's initialization).
+        copy.initState = this.initState == INITIALIZING ? UNINITIALIZED : this.initState;
         copy.enclosingClass = this.enclosingClass;
         // Never share the mutable type-parameter list with the original class.
         copy.typeParameters = new ArrayList<>(this.typeParameters);
@@ -177,84 +185,49 @@ public class ScriptClass implements java.lang.reflect.Type {
         copy.environment = this.environment;
         return copy;
     }
-    
+
     public void addField(ScriptField field) {
         fields.put(field.getName(), field);
     }
-    
+
     public void addMethod(ScriptMethod method) {
         methods.computeIfAbsent(method.getName(), k -> new ArrayList<>()).add(method);
     }
-    
+
     public void addConstructor(ScriptMethod constructor) {
         constructors.add(constructor);
     }
-    
+
     public void addStaticInitializer(InitializerBlock block) {
         staticInitializers.add(block);
     }
-    
+
     public void addInstanceInitializer(InitializerBlock block) {
         instanceInitializers.add(block);
     }
-    
-    public ScriptClass createInnerClass(String name, int modifiers) {
-        String qualifiedName = this.qualifiedName + "$" + name;
-        ScriptClass innerClass = new ScriptClass(name, qualifiedName, modifiers, null, new ArrayList<>(), null);
-        innerClass.setEnclosingClass(this);
-        nestedTypes.add(innerClass);
-        return innerClass;
+
+    /**
+     * Canonical global-environment key of a static field. The qualified name is used
+     * (not the simple name) so equally named nested classes in different outer classes,
+     * and equally named classes in different packages, do not share storage.
+     */
+    public String staticFieldKey(String fieldName) {
+        return getQualifiedName() + "." + fieldName;
     }
-    
-    public ScriptClass createInnerClass(String name, int modifiers, ScriptClass superClass) {
-        String qualifiedName = this.qualifiedName + "$" + name;
-        ScriptClass innerClass = new ScriptClass(name, qualifiedName, modifiers, superClass, new ArrayList<>(), null);
-        innerClass.setEnclosingClass(this);
-        nestedTypes.add(innerClass);
-        return innerClass;
+
+    /**
+     * Source-ordered member list for classes without a declaration AST (anonymous
+     * classes). Empty for ordinary classes, whose AST is used instead.
+     */
+    public List<cn.langlang.javanter.ast.base.ASTNode> getInstanceMemberOrder() {
+        return Collections.unmodifiableList(instanceMemberOrder);
     }
-    
-    public ScriptClass createInnerClass(String name, int modifiers, ScriptClass superClass, List<ScriptClass> interfaces) {
-        String qualifiedName = this.qualifiedName + "$" + name;
-        ScriptClass innerClass = new ScriptClass(name, qualifiedName, modifiers, superClass, interfaces, null);
-        innerClass.setEnclosingClass(this);
-        nestedTypes.add(innerClass);
-        return innerClass;
+
+    public void setInstanceMemberOrder(
+            List<cn.langlang.javanter.ast.base.ASTNode> order) {
+        this.instanceMemberOrder = order != null ? new ArrayList<>(order) : new ArrayList<>();
     }
-    
-    public ScriptClass registerInnerClass(String name, int modifiers) {
-        if (environment == null) {
-            throw new IllegalStateException("Environment not set. Use registerClass() to create classes with environment.");
-        }
-        ScriptClass innerClass = this.createInnerClass(name, modifiers);
-        innerClass.setEnvironment(environment);
-        environment.defineClass(name, innerClass);
-        environment.defineClass(innerClass.getQualifiedName(), innerClass);
-        return innerClass;
-    }
-    
-    public ScriptClass registerInnerClass(String name, int modifiers, ScriptClass superClass) {
-        if (environment == null) {
-            throw new IllegalStateException("Environment not set. Use registerClass() to create classes with environment.");
-        }
-        ScriptClass innerClass = this.createInnerClass(name, modifiers, superClass);
-        innerClass.setEnvironment(environment);
-        environment.defineClass(name, innerClass);
-        environment.defineClass(innerClass.getQualifiedName(), innerClass);
-        return innerClass;
-    }
-    
-    public ScriptClass registerInnerClass(String name, int modifiers, ScriptClass superClass, List<ScriptClass> interfaces) {
-        if (environment == null) {
-            throw new IllegalStateException("Environment not set. Use registerClass() to create classes with environment.");
-        }
-        ScriptClass innerClass = this.createInnerClass(name, modifiers, superClass, interfaces);
-        innerClass.setEnvironment(environment);
-        environment.defineClass(name, innerClass);
-        environment.defineClass(innerClass.getQualifiedName(), innerClass);
-        return innerClass;
-    }
-    
+
     public ScriptClass getNestedType(String name) {
         for (ScriptClass nested : nestedTypes) {
             if (nested.getName().equals(name)) {
@@ -263,17 +236,17 @@ public class ScriptClass implements java.lang.reflect.Type {
         }
         return null;
     }
-    
+
     public Collection<ScriptField> getAllFields() { return fields.values(); }
-    
+
     public Collection<List<ScriptMethod>> getAllMethodGroups() { return methods.values(); }
-    
+
     public boolean isSealed() { return (modifiers & cn.langlang.javanter.ast.misc.Modifier.SEALED) != 0; }
-    
+
     public boolean isNonSealed() { return (modifiers & cn.langlang.javanter.ast.misc.Modifier.NON_SEALED) != 0; }
-    
+
     public boolean isRecord() { return (modifiers & cn.langlang.javanter.ast.misc.Modifier.RECORD) != 0; }
-    
+
     public ScriptField getField(String name) {
         ScriptField field = fields.get(name);
         if (field == null && superClass != null) {
@@ -281,9 +254,9 @@ public class ScriptClass implements java.lang.reflect.Type {
         }
         return field;
     }
-    
-    // Overload resolution lives in MethodResolver (single cohesive component);
-    // these methods keep the historical ScriptClass API stable.
+
+    // Overload resolution lives in MethodResolver (single cohesive component); these
+    // are the model-level entry points.
     public List<ScriptMethod> getMethods(String name) {
         return MethodResolver.getMethods(this, name);
     }
@@ -299,73 +272,17 @@ public class ScriptClass implements java.lang.reflect.Type {
     public int matchScore(ScriptMethod method, List<Object> args) {
         return MethodResolver.matchScore(method, args);
     }
-    
+
     public boolean isAssignableFrom(ScriptClass other) {
-        if (this == other) return true;
-        if (other == null) return false;
-        
-        Set<ScriptClass> visited = new HashSet<>();
-        return isAssignableFromHelper(other, visited);
+        return ScriptClassHierarchy.isAssignableFrom(this, other);
     }
-    
-    private boolean isAssignableFromHelper(ScriptClass other, Set<ScriptClass> visited) {
-        if (this == other) return true;
-        if (other == null || visited.contains(other)) return false;
-        
-        visited.add(other);
-        
-        if (other.superClass != null) {
-            if (isAssignableFromHelper(other.superClass, visited)) {
-                return true;
-            }
-        }
-        
-        for (ScriptClass iface : other.interfaces) {
-            if (isAssignableFromHelper(iface, visited)) {
-                return true;
-            }
-            
-            if (iface.superClass != null) {
-                if (isAssignableFromHelper(iface.superClass, visited)) {
-                    return true;
-                }
-            }
-            
-            for (ScriptClass extendedIface : iface.interfaces) {
-                if (isAssignableFromHelper(extendedIface, visited)) {
-                    return true;
-                }
-            }
-        }
-        
-        return false;
-    }
-    
+
+
+
     public boolean isInstance(Object obj) {
-        if (obj == null) return false;
-        
-        if (obj instanceof RuntimeObject) {
-            RuntimeObject runtimeObj = (RuntimeObject) obj;
-            return isAssignableFrom(runtimeObj.getScriptClass());
-        }
-        
-        String typeName = this.name;
-        if (typeName.equals("Object") || typeName.equals("java.lang.Object")
-                || qualifiedName.equals("java.lang.Object")) {
-            return true;
-        }
-
-        Class<?> objClass = obj.getClass();
-        if (TypeMatcher.isHostTypeMatch(objClass, typeName)
-                || TypeMatcher.isHostTypeMatch(objClass, qualifiedName)) {
-            return true;
-        }
-
-        // Resolve the (possibly host) type by name and delegate to the JVM.
-        Class<?> targetClass = TypeMatcher.resolveHostClass(qualifiedName);
-        return targetClass != null && targetClass.isInstance(obj);
+        return ScriptClassHierarchy.isInstance(this, obj);
     }
-    
+
     /**
      * Script classes are value-like handles for a logical class identity: several
      * copies may exist for the same declaration (generic views, re-registration,
@@ -388,107 +305,5 @@ public class ScriptClass implements java.lang.reflect.Type {
     public int hashCode() {
         return Objects.hashCode(qualifiedName);
     }
-    
-    public ScriptClass registerMethod(String methodName, BiFunction<Object, Object[], Object> implementation) {
-        return registerMethod(methodName, Modifier.PUBLIC, implementation);
-    }
-    
-    public ScriptClass registerMethod(String methodName, int modifiers, BiFunction<Object, Object[], Object> implementation) {
-        NativeMethod method = NativeMethod.createVarArgs(methodName, modifiers, "Object", this, implementation);
-        this.addMethod(method);
-        return this;
-    }
-    
-    public ScriptClass registerMethod(String methodName, int modifiers, String returnType, 
-                                      String[] paramTypes, String[] paramNames,
-                                      BiFunction<Object, Object[], Object> implementation) {
-        NativeMethod method = NativeMethod.create(methodName, modifiers, returnType, paramTypes, paramNames, this, implementation);
-        this.addMethod(method);
-        return this;
-    }
-    
-    public ScriptClass registerStaticMethod(String methodName, BiFunction<Object, Object[], Object> implementation) {
-        return registerMethod(methodName, Modifier.PUBLIC | Modifier.STATIC, implementation);
-    }
-    
-    public ScriptClass registerStaticMethod(String methodName, int modifiers, BiFunction<Object, Object[], Object> implementation) {
-        return registerMethod(methodName, modifiers | Modifier.STATIC, implementation);
-    }
-    
-    public ScriptClass registerConstructor(BiFunction<Object, Object[], Object> implementation) {
-        return registerConstructor(Modifier.PUBLIC, implementation);
-    }
-    
-    public ScriptClass registerConstructor(int modifiers, BiFunction<Object, Object[], Object> implementation) {
-        NativeMethod constructor = new NativeMethod(this.name, modifiers, 
-            new Type(null, this.name, new ArrayList<>(), 0, new ArrayList<>()), 
-            new ArrayList<>(), false, this, true, implementation);
-        this.addConstructor(constructor);
-        return this;
-    }
-    
-    public ScriptClass registerField(String fieldName, Object value) {
-        return registerField(fieldName, Modifier.PUBLIC, value);
-    }
-    
-    public ScriptClass registerField(String fieldName, int modifiers, Object value) {
-        Type fieldType = new Type(null, value != null ? value.getClass().getSimpleName() : "Object", 
-                                 new ArrayList<>(), 0, new ArrayList<>());
-        ScriptField field = new ScriptField(fieldName, modifiers, fieldType, null, this);
-        this.addField(field);
-        
-        if ((modifiers & Modifier.STATIC) != 0) {
-            this.staticFieldValues.put(fieldName, value);
-        }
-        return this;
-    }
-    
-    public ScriptClass registerStaticField(String fieldName, Object value) {
-        return registerField(fieldName, Modifier.PUBLIC | Modifier.STATIC, value);
-    }
-    
-    public ScriptClass registerStaticField(String fieldName, int modifiers, Object value) {
-        return registerField(fieldName, modifiers | Modifier.STATIC, value);
-    }
-    
-    /**
-     * Invokes a static method on this class.
-     *
-     * @param methodName The name of the static method to invoke
-     * @param args The arguments to pass to the method
-     * @return The result of the method invocation
-     * @throws RuntimeException if no interpreter is available or method is not found
-     */
-    public Object invokeStaticMethod(String methodName, List<Object> args) {
-        ExecutionContext context = RuntimeObject.getCurrentContext();
-        if (context == null) {
-            throw new RuntimeException("No execution context available for static method invocation");
-        }
 
-        List<Object> effectiveArgs = args != null ? args : Collections.emptyList();
-        ScriptMethod method = getMethod(methodName, effectiveArgs);
-        if (method == null) {
-            throw new RuntimeException("Static method " + methodName + " not found in class " + name);
-        }
-        
-        if (!method.isStatic()) {
-            throw new RuntimeException("Method " + methodName + " is not static");
-        }
-        
-        // Native and script methods go through the same execution-context entry point.
-        return context.invokeMethod(null, method, effectiveArgs);
-    }
-    
-    /**
-     * Invokes a static method on this class with varargs.
-     *
-     * @param methodName The name of the static method to invoke
-     * @param args The arguments to pass to the method
-     * @return The result of the method invocation
-     * @throws RuntimeException if no interpreter is available or method is not found
-     */
-    public Object invokeStaticMethod(String methodName, Object... args) {
-        List<Object> argList = args != null ? Arrays.asList(args) : Collections.emptyList();
-        return invokeStaticMethod(methodName, argList);
-    }
 }

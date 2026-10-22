@@ -1,1 +1,1 @@
-rootProject.name = "JavaRuning"
+rootProject.name = "Javanter"

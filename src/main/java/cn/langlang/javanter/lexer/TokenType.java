@@ -135,7 +135,7 @@ public enum TokenType {
     NON_SEALED;
     
     public boolean isKeyword() {
-        return ordinal() >= ABSTRACT.ordinal() && ordinal() <= YIELD.ordinal();
+        return ordinal() >= ABSTRACT.ordinal() && ordinal() <= NON_SEALED.ordinal();
     }
     
     public boolean isLiteral() {

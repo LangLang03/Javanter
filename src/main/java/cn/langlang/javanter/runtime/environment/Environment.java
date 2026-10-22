@@ -41,11 +41,13 @@ import java.util.*;
 public class Environment {
     private final Environment parent;
     private final Map<String, Object> variables;
+    /** Declared type name of each variable (Java types literals by their own form). */
+    private final Map<String, String> variableTypes;
     private final Map<String, ScriptClass> classes;
     private RuntimeObject thisObject;
     private ScriptClass currentClass;
     private boolean thisObjectSet;
-    
+
     public Environment() {
         this(null);
     }
@@ -59,10 +61,11 @@ public class Environment {
     public Environment(Environment parent) {
         this.parent = parent;
         this.variables = new HashMap<>();
+        this.variableTypes = new HashMap<>();
         this.classes = new HashMap<>();
         this.thisObjectSet = false;
     }
-    
+
     public Object getVariable(String name) {
         if (variables.containsKey(name)) {
             return variables.get(name);
@@ -88,11 +91,39 @@ public class Environment {
             parent.setVariable(name, value);
         }
     }
-    
+
     public void defineVariable(String name, Object value) {
         variables.put(name, value);
     }
-    
+
+    /**
+     * Defines a variable together with its declared type name. The declared type is
+     * what allows later assignments ({@code long c; c = 0;}) to be widened/boxed the
+     * way Java does, instead of keeping an {@code int} value in a {@code long} slot.
+     */
+    public void defineVariable(String name, Object value, String declaredTypeName) {
+        variables.put(name, value);
+        if (declaredTypeName != null) {
+            variableTypes.put(name, declaredTypeName);
+        }
+    }
+
+    /** Declared type name of a variable, or {@code null} if unknown/not primitive. */
+    public String getDeclaredType(String name) {
+        if (variableTypes.containsKey(name)) {
+            return variableTypes.get(name);
+        }
+        if (parent != null) {
+            return parent.getDeclaredType(name);
+        }
+        return null;
+    }
+
+    /** Copy of the variables declared directly in this scope. */
+    public Map<String, Object> getLocalVariables() {
+        return new HashMap<>(variables);
+    }
+
     public boolean hasVariable(String name) {
         if (variables.containsKey(name)) {
             return true;
@@ -102,7 +133,7 @@ public class Environment {
         }
         return false;
     }
-    
+
     public ScriptClass getClass(String name) {
         if (classes.containsKey(name)) {
             return classes.get(name);
@@ -112,11 +143,11 @@ public class Environment {
         }
         return null;
     }
-    
+
     public void defineClass(String name, ScriptClass scriptClass) {
         classes.put(name, scriptClass);
     }
-    
+
     public boolean hasClass(String name) {
         if (classes.containsKey(name)) {
             return true;
@@ -126,7 +157,7 @@ public class Environment {
         }
         return false;
     }
-    
+
     public RuntimeObject getThisObject() {
         if (thisObjectSet) {
             return thisObject;
@@ -136,7 +167,7 @@ public class Environment {
         }
         return null;
     }
-    
+
     public void setThisObject(RuntimeObject thisObject) {
         this.thisObject = thisObject;
         this.thisObjectSet = true;
@@ -150,7 +181,7 @@ public class Environment {
         this.thisObject = null;
         this.thisObjectSet = false;
     }
-    
+
     public ScriptClass getCurrentClass() {
         if (currentClass != null) {
             return currentClass;
@@ -160,11 +191,11 @@ public class Environment {
         }
         return null;
     }
-    
+
     public void setCurrentClass(ScriptClass currentClass) {
         this.currentClass = currentClass;
     }
-    
+
     public Environment getParent() {
         return parent;
     }
@@ -188,19 +219,19 @@ public class Environment {
     public Environment pop() {
         return parent;
     }
-    
+
     public ScriptClass registerClass(String name) {
         return registerClass(name, Modifier.PUBLIC);
     }
-    
+
     public ScriptClass registerClass(String name, int modifiers) {
         return registerClass(name, modifiers, null, new ArrayList<>());
     }
-    
+
     public ScriptClass registerClass(String name, int modifiers, ScriptClass superClass) {
         return registerClass(name, modifiers, superClass, new ArrayList<>());
     }
-    
+
     public ScriptClass registerClass(String name, int modifiers, ScriptClass superClass, List<ScriptClass> interfaces) {
         return registerClass(name, name, modifiers, superClass, interfaces);
     }
@@ -220,11 +251,11 @@ public class Environment {
         }
         return scriptClass;
     }
-    
+
     public ScriptClass registerRecord(String name) {
         return registerRecord(name, Modifier.PUBLIC);
     }
-    
+
     public ScriptClass registerRecord(String name, int modifiers) {
         int recordModifiers = modifiers | Modifier.FINAL | Modifier.RECORD;
         ScriptClass recordClass = new ScriptClass(name, name, recordModifiers, null, new ArrayList<>(), null);
@@ -232,16 +263,16 @@ public class Environment {
         classes.put(name, recordClass);
         return recordClass;
     }
-    
+
     public ScriptClass registerSealedClass(String name, String... permittedSubtypes) {
         return registerSealedClass(name, Modifier.PUBLIC | Modifier.SEALED, permittedSubtypes);
     }
-    
+
     public ScriptClass registerSealedClass(String name, int modifiers, String... permittedSubtypes) {
         int sealedModifiers = modifiers | Modifier.SEALED;
         ScriptClass sealedClass = new ScriptClass(name, name, sealedModifiers, null, new ArrayList<>(), null);
         sealedClass.setEnvironment(this);
-        
+
         if (permittedSubtypes != null && permittedSubtypes.length > 0) {
             List<Type> permits = new ArrayList<>();
             for (String subtype : permittedSubtypes) {
@@ -249,7 +280,7 @@ public class Environment {
             }
             sealedClass.setPermittedSubtypes(permits);
         }
-        
+
         classes.put(name, sealedClass);
         return sealedClass;
     }

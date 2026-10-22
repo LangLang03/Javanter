@@ -28,6 +28,7 @@ public interface ASTVisitor<R> {
     R visitForEachStatement(ForEachStatement node);
     R visitSwitchStatement(SwitchStatement node);
     R visitCaseLabel(CaseLabel node);
+    R visitPattern(Pattern node);
     R visitReturnStatement(ReturnStatement node);
     R visitThrowStatement(ThrowStatement node);
     R visitTryStatement(TryStatement node);

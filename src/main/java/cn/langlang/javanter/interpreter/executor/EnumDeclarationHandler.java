@@ -26,28 +26,31 @@ class EnumDeclarationHandler {
     Object handle(EnumDeclaration node) {
         String name = node.getName();
         String qualifiedName = interpreter.qualifyClassName(name);
-        
+
         List<ScriptClass> interfaces = new ArrayList<>();
         for (Type iface : node.getInterfaces()) {
             interfaces.add(interpreter.resolveClass(iface));
         }
-        
+
         ScriptEnum scriptEnum = new ScriptEnum(name, qualifiedName, node.getModifiers(),
                                                   interfaces, node);
-        
-        interpreter.getGlobalEnv().defineClass(name, scriptEnum);
+
+        if (!interpreter.isNestedRegistration()) {
+            interpreter.getGlobalEnv().defineClass(name, scriptEnum);
+        }
         if (!qualifiedName.equals(name)) {
             interpreter.getGlobalEnv().defineClass(qualifiedName, scriptEnum);
         }
-        interpreter.getLoadedClasses().put(name, scriptEnum);
-        
+        interpreter.getLoadedClasses().put(
+                interpreter.isNestedRegistration() ? qualifiedName : name, scriptEnum);
+
         for (FieldDeclaration field : node.getFields()) {
             ScriptField scriptField = new ScriptField(
                 field.getName(), field.getModifiers(), field.getType(),
                 field.getInitializer(), scriptEnum, field.getAnnotations());
             scriptEnum.addField(scriptField);
         }
-        
+
         for (MethodDeclaration method : node.getMethods()) {
             ScriptMethod scriptMethod = new ScriptMethod(
                 method.getName(), method.getModifiers(), method.getReturnType(),
@@ -56,7 +59,7 @@ class EnumDeclarationHandler {
             scriptMethod.setExceptionTypes(method.getExceptionTypes());
             scriptEnum.addMethod(scriptMethod);
         }
-        
+
         for (ConstructorDeclaration constructor : node.getConstructors()) {
             ScriptMethod scriptMethod = new ScriptMethod(
                 constructor.getName(), constructor.getModifiers(), null,
@@ -65,23 +68,31 @@ class EnumDeclarationHandler {
             scriptMethod.setExceptionTypes(constructor.getExceptionTypes());
             scriptEnum.addConstructor(scriptMethod);
         }
+
+        for (InitializerBlock init : node.getInitializers()) {
+            if (init.isStatic()) {
+                scriptEnum.addStaticInitializer(init);
+            } else {
+                scriptEnum.addInstanceInitializer(init);
+            }
+        }
         
         int ordinal = 0;
         for (EnumConstant constant : node.getConstants()) {
             ScriptClass constantClass = scriptEnum;
-            
+
             if (constant.getAnonymousClass() != null) {
                 ClassDeclaration anonClass = constant.getAnonymousClass();
                 constantClass = new ScriptClass(name + "$" + constant.getName(), name + "$" + constant.getName(),
                     0, scriptEnum, new ArrayList<>(), anonClass);
-                
+
                 for (FieldDeclaration field : anonClass.getFields()) {
                     ScriptField scriptField = new ScriptField(
                         field.getName(), field.getModifiers(), field.getType(),
                         field.getInitializer(), constantClass, field.getAnnotations());
                     constantClass.addField(scriptField);
                 }
-                
+
                 for (MethodDeclaration method : anonClass.getMethods()) {
                     ScriptMethod scriptMethod = new ScriptMethod(
                         method.getName(), method.getModifiers(), method.getReturnType(),
@@ -90,11 +101,11 @@ class EnumDeclarationHandler {
                     constantClass.addMethod(scriptMethod);
                 }
             }
-            
+
             RuntimeObject enumObj = new RuntimeObject(constantClass);
             enumObj.setField(ScriptEnum.NAME_FIELD, constant.getName());
             enumObj.setField(ScriptEnum.ORDINAL_FIELD, ordinal);
-            
+
             for (ScriptField field : scriptEnum.getFields().values()) {
                 if (!field.isStatic()) {
                     Object value = null;
@@ -104,7 +115,7 @@ class EnumDeclarationHandler {
                     enumObj.setField(field.getName(), value);
                 }
             }
-            
+
             if (!constant.getArguments().isEmpty()) {
                 List<Object> args = new ArrayList<>();
                 for (cn.langlang.javanter.ast.expression.Expression arg : constant.getArguments()) {
@@ -120,17 +131,17 @@ class EnumDeclarationHandler {
                     interpreter.invokeMethod(enumObj, defaultConstructor, new ArrayList<>());
                 }
             }
-            
+
             scriptEnum.addConstant(constant.getName(), enumObj, ordinal);
             interpreter.getGlobalEnv().defineVariable(constant.getName(), enumObj);
             ordinal++;
         }
-        
+
         generateEnumMethods(scriptEnum);
-        
+
         return null;
     }
-    
+
     private void generateEnumMethods(ScriptEnum scriptEnum) {
         ScriptMethod valuesMethod = new ScriptMethod(
             "values",
@@ -146,12 +157,12 @@ class EnumDeclarationHandler {
         );
         valuesMethod.setNativeImplementation((target, args) -> scriptEnum.values());
         scriptEnum.addMethod(valuesMethod);
-        
+
         List<ParameterDeclaration> valueOfParams = new ArrayList<>();
         valueOfParams.add(new ParameterDeclaration(
             null, 0, new cn.langlang.javanter.ast.type.Type(null, "String", null, 0, null), "name", false, new ArrayList<>()
         ));
-        
+
         ScriptMethod valueOfMethod = new ScriptMethod(
             "valueOf",
             Modifier.PUBLIC | Modifier.STATIC,
@@ -196,5 +207,5 @@ class EnumDeclarationHandler {
         });
         scriptEnum.addMethod(ordinalMethod);
     }
-    
+
 }

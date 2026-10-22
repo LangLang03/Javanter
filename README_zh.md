@@ -3,7 +3,7 @@
 [![Java](https://img.shields.io/badge/Java-17%2B-blue.svg)](https://www.java.com/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-green.svg)](LICENSE)
 
-纯 Java 编写的 Java 解释器，完整支持 Java 17 语法，包括记录类、密封类、模式匹配等现代特性。
+纯 Java 编写的 Java 解释器，完整支持 Java 17 语法（记录类、密封类、instanceof 模式匹配、switch 表达式等），并支持 Java 21 的 switch 模式匹配与记录模式。
 
 ## 功能特性
 
@@ -62,13 +62,13 @@ Javanter
   ├── interpreter/     核心执行引擎
   │     ├── evaluator/   表达式求值（ExpressionEvaluator + InvocationEvaluator、
   │     │                FieldAccessEvaluator、AnonymousClassFactory、TypeCoercion、
-  │     │                ArrayFactory、Operators）
+  │     │                ArrayFactory、Operators、SwitchMatcher + PatternMatcher）
   │     ├── executor/    语句/声明执行（StatementExecutor、DeclarationExecutor +
   │     │                枚举/记录处理器 + DeclarationValidator）
   │     ├── exception/   控制流异常
-  │     ├── ClassInitializer.java     类初始化 / main 查找
+  │     ├── ClassInitializer.java     静态 + 实例初始化 / main 查找
   │     ├── ClassPathScanner.java     类路径 / JAR / Android DEX 扫描
-  │     ├── ValueConversions.java     基本值转换
+  │     ├── ValueConversions.java     基本值转换 / 按声明类型拓宽
   │     ├── AccessController.java     访问控制
   │     └── TypeConverter.java        类型/数组转换
   ├── runtime/
@@ -83,6 +83,7 @@ Javanter
   │     │     ├── ReflectionMemberDispatcher.java 反射值对象分派
   │     │     ├── ReflectionInvoker.java        反射调用桥
   │     │     └── MethodBuilder.java            方法注册构建器
+  │     ├── ClassLoading.java    基于上下文类加载器的宿主类查找（-cp）
   │     ├── TypeConstants.java    类型常量
   │     ├── ExceptionConstants.java 异常常量
   │     ├── ExceptionMatcher.java     异常匹配（唯一入口）
@@ -164,15 +165,23 @@ Javanter
 ## 运行
 
 ```bash
-java -cp target/javanter-1.0.jar cn.langlang.javainterpreter.Main [选项]
+./gradlew build
+java -jar build/libs/Javanter-1.0-SNAPSHOT.jar [选项] <文件.java>...
+
+# 示例
+java -jar build/libs/Javanter-1.0-SNAPSHOT.jar Hello.java
+java -jar build/libs/Javanter-1.0-SNAPSHOT.jar -lint Hello.java
+java -jar build/libs/Javanter-1.0-SNAPSHOT.jar -cp libs/* Hello.java
 ```
 
 ### 选项
 
 - `-main <类名>`: 指定主类名
-- `-lint <文件>`: 仅静态分析
-- `-exec <文件>`: 执行脚本文件
-- `-cp <路径>`: 额外的类路径
+- `-lint`: 仅静态分析（不执行）
+- `-exec <文件>`: 追加要执行的脚本文件（等价于位置参数）
+- `-cp <路径>`: 额外的类路径，可重复，或使用 `:` 分隔
+- `-v`、`--version`: 显示版本
+- `-h`、`--help`: 显示用法
 
 ### 编程使用
 

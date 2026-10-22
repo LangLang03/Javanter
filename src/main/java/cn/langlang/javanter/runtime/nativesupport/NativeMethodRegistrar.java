@@ -36,7 +36,7 @@ class NativeMethodRegistrar {
 
     private void registerStringMethods() {
         Map<String, NativeMethodRegistry.MethodHandler> stringMethods = new HashMap<>();
-        
+
         stringMethods.put("length", (target, name, args) -> ((String) target).length());
         stringMethods.put("charAt", (target, name, args) -> ((String) target).charAt((Integer) args.get(0)));
         stringMethods.put("substring", (target, name, args) -> {
@@ -44,14 +44,47 @@ class NativeMethodRegistrar {
             if (args.size() == 1) return str.substring((Integer) args.get(0));
             return str.substring((Integer) args.get(0), (Integer) args.get(1));
         });
-        stringMethods.put("indexOf", (target, name, args) -> ((String) target).indexOf((String) args.get(0)));
-        stringMethods.put("contains", (target, name, args) -> ((String) target).contains((String) args.get(0)));
+        stringMethods.put("indexOf", (target, name, args) -> {
+            String str = (String) target;
+            Object needle = args.get(0);
+            int fromIndex = args.size() > 1 ? ((Number) args.get(1)).intValue() : 0;
+            if (needle instanceof Character) {
+                return str.indexOf((char) (Character) needle, fromIndex);
+            }
+            if (needle instanceof Number) {
+                return str.indexOf(((Number) needle).intValue(), fromIndex);
+            }
+            return str.indexOf(String.valueOf(needle), fromIndex);
+        });
+        stringMethods.put("lastIndexOf", (target, name, args) -> {
+            String str = (String) target;
+            Object needle = args.get(0);
+            if (needle instanceof Character) {
+                return str.lastIndexOf((char) (Character) needle);
+            }
+            if (needle instanceof Number) {
+                return str.lastIndexOf(((Number) needle).intValue());
+            }
+            return str.lastIndexOf(String.valueOf(needle));
+        });
+        stringMethods.put("contains", (target, name, args) -> ((String) target).contains(String.valueOf(args.get(0))));
         stringMethods.put("startsWith", (target, name, args) -> ((String) target).startsWith((String) args.get(0)));
         stringMethods.put("endsWith", (target, name, args) -> ((String) target).endsWith((String) args.get(0)));
         stringMethods.put("trim", (target, name, args) -> ((String) target).trim());
+        stringMethods.put("strip", (target, name, args) -> ((String) target).strip());
         stringMethods.put("toLowerCase", (target, name, args) -> ((String) target).toLowerCase());
         stringMethods.put("toUpperCase", (target, name, args) -> ((String) target).toUpperCase());
-        stringMethods.put("replace", (target, name, args) -> ((String) target).replace((CharSequence) args.get(0), (CharSequence) args.get(1)));
+        stringMethods.put("replace", (target, name, args) -> {
+            String str = (String) target;
+            Object from = args.get(0);
+            Object to = args.get(1);
+            // Both the char and the CharSequence overloads exist in Java; the interpreter
+            // must pick based on the argument kinds instead of blindly casting.
+            if (from instanceof Character && to instanceof Character) {
+                return str.replace((char) (Character) from, (char) (Character) to);
+            }
+            return str.replace(String.valueOf(from), String.valueOf(to));
+        });
         stringMethods.put("split", (target, name, args) -> ((String) target).split((String) args.get(0)));
         stringMethods.put("equals", (target, name, args) -> ((String) target).equals(args.get(0)));
         stringMethods.put("equalsIgnoreCase", (target, name, args) -> ((String) target).equalsIgnoreCase((String) args.get(0)));
@@ -61,15 +94,15 @@ class NativeMethodRegistrar {
         stringMethods.put("concat", (target, name, args) -> ((String) target).concat((String) args.get(0)));
         stringMethods.put("getBytes", (target, name, args) -> ((String) target).getBytes());
         stringMethods.put("toCharArray", (target, name, args) -> ((String) target).toCharArray());
-        
+
         for (Map.Entry<String, NativeMethodRegistry.MethodHandler> entry : stringMethods.entrySet()) {
             registry.registerMethod(String.class, entry.getKey(), entry.getValue());
         }
     }
-    
+
     private void registerListMethods() {
         Map<String, NativeMethodRegistry.MethodHandler> listMethods = new HashMap<>();
-        
+
         listMethods.put("get", (target, name, args) -> ((List<?>) target).get((Integer) args.get(0)));
         listMethods.put("add", (target, name, args) -> { ((List) target).add(args.get(0)); return true; });
         listMethods.put("remove", (target, name, args) -> {
@@ -85,76 +118,65 @@ class NativeMethodRegistrar {
         listMethods.put("clear", (target, name, args) -> { ((List) target).clear(); return null; });
         listMethods.put("forEach", (target, name, args) -> {
             Object consumer = args.get(0);
-            if (consumer instanceof LambdaObject) {
-                LambdaObject lambda = (LambdaObject) consumer;
-                for (Object elem : (List<?>) target) {
-                    lambdaSupport.invoke(lambda, Arrays.asList(elem));
-                }
+            for (Object elem : (List<?>) target) {
+                lambdaSupport.invokeCallable(consumer, Arrays.asList(elem));
             }
             return null;
         });
         listMethods.put("stream", (target, name, args) -> ((List<?>) target).stream());
-        
+
         for (Map.Entry<String, NativeMethodRegistry.MethodHandler> entry : listMethods.entrySet()) {
             registry.registerMethod(List.class, entry.getKey(), entry.getValue());
         }
     }
-    
+
     private void registerSetMethods() {
         Map<String, NativeMethodRegistry.MethodHandler> setMethods = new HashMap<>();
-        
+
         setMethods.put("add", (target, name, args) -> ((Set) target).add(args.get(0)));
         setMethods.put("contains", (target, name, args) -> ((Set<?>) target).contains(args.get(0)));
         setMethods.put("remove", (target, name, args) -> ((Set) target).remove(args.get(0)));
         setMethods.put("size", (target, name, args) -> ((Set<?>) target).size());
         setMethods.put("isEmpty", (target, name, args) -> ((Set<?>) target).isEmpty());
-        
+
         for (Map.Entry<String, NativeMethodRegistry.MethodHandler> entry : setMethods.entrySet()) {
             registry.registerMethod(Set.class, entry.getKey(), entry.getValue());
         }
     }
-    
+
     private void registerMapMethods() {
         Map<String, NativeMethodRegistry.MethodHandler> mapMethods = new HashMap<>();
-        
+
         mapMethods.put("get", (target, name, args) -> ((Map<?, ?>) target).get(args.get(0)));
         mapMethods.put("put", (target, name, args) -> ((Map) target).put(args.get(0), args.get(1)));
         mapMethods.put("containsKey", (target, name, args) -> ((Map<?, ?>) target).containsKey(args.get(0)));
         mapMethods.put("keySet", (target, name, args) -> ((Map<?, ?>) target).keySet());
         mapMethods.put("values", (target, name, args) -> ((Map<?, ?>) target).values());
         mapMethods.put("size", (target, name, args) -> ((Map<?, ?>) target).size());
-        
+
         for (Map.Entry<String, NativeMethodRegistry.MethodHandler> entry : mapMethods.entrySet()) {
             registry.registerMethod(Map.class, entry.getKey(), entry.getValue());
         }
     }
-    
+
     private void registerStreamMethods() {
         Map<String, NativeMethodRegistry.MethodHandler> streamMethods = new HashMap<>();
-        
+
         streamMethods.put("forEach", (target, name, args) -> {
             Object consumer = args.get(0);
-            if (consumer instanceof LambdaObject) {
-                LambdaObject lambda = (LambdaObject) consumer;
-                ((Stream<?>) target).forEach(elem -> lambdaSupport.invoke(lambda, Arrays.asList(elem)));
-            }
+            ((Stream<?>) target).forEach(elem ->
+                    lambdaSupport.invokeCallable(consumer, Arrays.asList(elem)));
             return null;
         });
         streamMethods.put("map", (target, name, args) -> {
             Object mapper = args.get(0);
-            if (mapper instanceof LambdaObject) {
-                LambdaObject lambda = (LambdaObject) mapper;
-                return ((Stream<?>) target).map(elem -> lambdaSupport.invoke(lambda, Arrays.asList(elem)));
-            }
-            return null;
+            return ((Stream<?>) target).map(elem ->
+                    lambdaSupport.invokeCallable(mapper, Arrays.asList(elem)));
         });
         streamMethods.put("filter", (target, name, args) -> {
             Object predicate = args.get(0);
-            if (predicate instanceof LambdaObject) {
-                LambdaObject lambda = (LambdaObject) predicate;
-                return ((Stream<?>) target).filter(elem -> (Boolean) lambdaSupport.invoke(lambda, Arrays.asList(elem)));
-            }
-            return null;
+            return ((Stream<?>) target).filter(elem ->
+                    Boolean.TRUE.equals(lambdaSupport.invokeCallable(predicate, Arrays.asList(elem))));
         });
         streamMethods.put("collect", (target, name, args) -> {
             Object collector = args.get(0);
@@ -178,15 +200,15 @@ class NativeMethodRegistrar {
         });
         streamMethods.put("count", (target, name, args) -> ((Stream<?>) target).count());
         streamMethods.put("findFirst", (target, name, args) -> ((Stream<?>) target).findFirst());
-        
+
         for (Map.Entry<String, NativeMethodRegistry.MethodHandler> entry : streamMethods.entrySet()) {
             registry.registerMethod(Stream.class, entry.getKey(), entry.getValue());
         }
     }
-    
+
     private void registerOptionalMethods() {
         Map<String, NativeMethodRegistry.MethodHandler> optionalMethods = new HashMap<>();
-        
+
         optionalMethods.put("isPresent", (target, name, args) -> ((Optional<?>) target).isPresent());
         optionalMethods.put("get", (target, name, args) -> ((Optional<?>) target).get());
         optionalMethods.put("orElse", (target, name, args) -> {
@@ -196,26 +218,21 @@ class NativeMethodRegistrar {
         });
         optionalMethods.put("ifPresent", (target, name, args) -> {
             Object consumer = args.get(0);
-            if (consumer instanceof LambdaObject) {
-                LambdaObject lambda = (LambdaObject) consumer;
-                ((Optional<?>) target).ifPresent(elem -> lambdaSupport.invoke(lambda, Arrays.asList(elem)));
-            }
+            ((Optional<?>) target).ifPresent(elem ->
+                    lambdaSupport.invokeCallable(consumer, Arrays.asList(elem)));
             return null;
         });
         optionalMethods.put("map", (target, name, args) -> {
             Object mapper = args.get(0);
-            if (mapper instanceof LambdaObject) {
-                LambdaObject lambda = (LambdaObject) mapper;
-                return ((Optional<?>) target).map(elem -> lambdaSupport.invoke(lambda, Arrays.asList(elem)));
-            }
-            return null;
+            return ((Optional<?>) target).map(elem ->
+                    lambdaSupport.invokeCallable(mapper, Arrays.asList(elem)));
         });
-        
+
         for (Map.Entry<String, NativeMethodRegistry.MethodHandler> entry : optionalMethods.entrySet()) {
             registry.registerMethod(Optional.class, entry.getKey(), entry.getValue());
         }
     }
-    
+
     private void registerPrimitiveMethods() {
         Map<String, NativeMethodRegistry.MethodHandler> integerMethods = new HashMap<>();
         integerMethods.put("intValue", (target, name, args) -> ((Integer) target).intValue());
@@ -230,7 +247,7 @@ class NativeMethodRegistrar {
         for (Map.Entry<String, NativeMethodRegistry.MethodHandler> entry : integerMethods.entrySet()) {
             registry.registerMethod(Integer.class, entry.getKey(), entry.getValue());
         }
-        
+
         Map<String, NativeMethodRegistry.MethodHandler> longMethods = new HashMap<>();
         longMethods.put("intValue", (target, name, args) -> ((Long) target).intValue());
         longMethods.put("longValue", (target, name, args) -> ((Long) target).longValue());
@@ -238,7 +255,7 @@ class NativeMethodRegistrar {
         for (Map.Entry<String, NativeMethodRegistry.MethodHandler> entry : longMethods.entrySet()) {
             registry.registerMethod(Long.class, entry.getKey(), entry.getValue());
         }
-        
+
         Map<String, NativeMethodRegistry.MethodHandler> doubleMethods = new HashMap<>();
         doubleMethods.put("intValue", (target, name, args) -> ((Double) target).intValue());
         doubleMethods.put("longValue", (target, name, args) -> ((Double) target).longValue());
@@ -246,7 +263,7 @@ class NativeMethodRegistrar {
         for (Map.Entry<String, NativeMethodRegistry.MethodHandler> entry : doubleMethods.entrySet()) {
             registry.registerMethod(Double.class, entry.getKey(), entry.getValue());
         }
-        
+
         Map<String, NativeMethodRegistry.MethodHandler> floatMethods = new HashMap<>();
         floatMethods.put("intValue", (target, name, args) -> ((Float) target).intValue());
         floatMethods.put("floatValue", (target, name, args) -> ((Float) target).floatValue());
@@ -254,7 +271,7 @@ class NativeMethodRegistrar {
         for (Map.Entry<String, NativeMethodRegistry.MethodHandler> entry : floatMethods.entrySet()) {
             registry.registerMethod(Float.class, entry.getKey(), entry.getValue());
         }
-        
+
         Map<String, NativeMethodRegistry.MethodHandler> charMethods = new HashMap<>();
         charMethods.put("charValue", (target, name, args) -> ((Character) target).charValue());
         charMethods.put("compareTo", (target, name, args) -> ((Character) target).compareTo((Character) args.get(0)));
@@ -262,7 +279,7 @@ class NativeMethodRegistrar {
         for (Map.Entry<String, NativeMethodRegistry.MethodHandler> entry : charMethods.entrySet()) {
             registry.registerMethod(Character.class, entry.getKey(), entry.getValue());
         }
-        
+
         Map<String, NativeMethodRegistry.MethodHandler> boolMethods = new HashMap<>();
         boolMethods.put("booleanValue", (target, name, args) -> ((Boolean) target).booleanValue());
         boolMethods.put("compareTo", (target, name, args) -> ((Boolean) target).compareTo((Boolean) args.get(0)));
@@ -270,10 +287,10 @@ class NativeMethodRegistrar {
             registry.registerMethod(Boolean.class, entry.getKey(), entry.getValue());
         }
     }
-    
+
     private void registerThrowableMethods() {
         Map<String, NativeMethodRegistry.MethodHandler> throwableMethods = new HashMap<>();
-        
+
         throwableMethods.put("getMessage", (target, name, args) -> ((Throwable) target).getMessage());
         throwableMethods.put("getLocalizedMessage", (target, name, args) -> ((Throwable) target).getLocalizedMessage());
         throwableMethods.put("getCause", (target, name, args) -> ((Throwable) target).getCause());
@@ -281,15 +298,15 @@ class NativeMethodRegistrar {
         throwableMethods.put("toString", (target, name, args) -> ((Throwable) target).toString());
         throwableMethods.put("fillInStackTrace", (target, name, args) -> ((Throwable) target).fillInStackTrace());
         throwableMethods.put("getStackTrace", (target, name, args) -> ((Throwable) target).getStackTrace());
-        
+
         for (Map.Entry<String, NativeMethodRegistry.MethodHandler> entry : throwableMethods.entrySet()) {
             registry.registerMethod(Throwable.class, entry.getKey(), entry.getValue());
         }
     }
-    
+
     private void registerIOClasses() {
         Map<String, NativeMethodRegistry.MethodHandler> printStreamMethods = new HashMap<>();
-        
+
         printStreamMethods.put("println", (target, name, args) -> {
             java.io.PrintStream ps = (java.io.PrintStream) target;
             if (args.isEmpty()) {
@@ -311,11 +328,11 @@ class NativeMethodRegistrar {
             ((java.io.PrintStream) target).flush();
             return null;
         });
-        
+
         for (Map.Entry<String, NativeMethodRegistry.MethodHandler> entry : printStreamMethods.entrySet()) {
             registry.registerMethod(java.io.PrintStream.class, entry.getKey(), entry.getValue());
         }
-        
+
         Map<String, NativeMethodRegistry.MethodHandler> inputStreamMethods = new HashMap<>();
         inputStreamMethods.put("read", (target, name, args) -> {
             java.io.InputStream is = (java.io.InputStream) target;
@@ -341,11 +358,11 @@ class NativeMethodRegistrar {
         inputStreamMethods.put("skip", (target, name, args) -> {
             try { return ((java.io.InputStream) target).skip((Long) args.get(0)); } catch (java.io.IOException e) { throw new RuntimeException(e); }
         });
-        
+
         for (Map.Entry<String, NativeMethodRegistry.MethodHandler> entry : inputStreamMethods.entrySet()) {
             registry.registerMethod(java.io.InputStream.class, entry.getKey(), entry.getValue());
         }
-        
+
         Map<String, NativeMethodRegistry.MethodHandler> outputStreamMethods = new HashMap<>();
         outputStreamMethods.put("write", (target, name, args) -> {
             java.io.OutputStream os = (java.io.OutputStream) target;
@@ -371,15 +388,15 @@ class NativeMethodRegistrar {
         outputStreamMethods.put("close", (target, name, args) -> {
             try { ((java.io.OutputStream) target).close(); return null; } catch (java.io.IOException e) { throw new RuntimeException(e); }
         });
-        
+
         for (Map.Entry<String, NativeMethodRegistry.MethodHandler> entry : outputStreamMethods.entrySet()) {
             registry.registerMethod(java.io.OutputStream.class, entry.getKey(), entry.getValue());
         }
     }
-    
+
     private void registerNetworkClasses() {
         Map<String, NativeMethodRegistry.MethodHandler> socketMethods = new HashMap<>();
-        
+
         socketMethods.put("getInputStream", (target, name, args) -> {
             try { return ((java.net.Socket) target).getInputStream(); } catch (java.io.IOException e) { throw new RuntimeException(e); }
         });
@@ -397,13 +414,13 @@ class NativeMethodRegistrar {
         });
         socketMethods.put("isClosed", (target, name, args) -> ((java.net.Socket) target).isClosed());
         socketMethods.put("isConnected", (target, name, args) -> ((java.net.Socket) target).isConnected());
-        
+
         for (Map.Entry<String, NativeMethodRegistry.MethodHandler> entry : socketMethods.entrySet()) {
             registry.registerMethod(java.net.Socket.class, entry.getKey(), entry.getValue());
         }
-        
+
         Map<String, NativeMethodRegistry.MethodHandler> serverSocketMethods = new HashMap<>();
-        
+
         serverSocketMethods.put("accept", (target, name, args) -> {
             try { return ((java.net.ServerSocket) target).accept(); } catch (java.io.IOException e) { throw new RuntimeException(e); }
         });
@@ -411,11 +428,11 @@ class NativeMethodRegistrar {
             try { ((java.net.ServerSocket) target).close(); return null; } catch (java.io.IOException e) { throw new RuntimeException(e); }
         });
         serverSocketMethods.put("isClosed", (target, name, args) -> ((java.net.ServerSocket) target).isClosed());
-        
+
         for (Map.Entry<String, NativeMethodRegistry.MethodHandler> entry : serverSocketMethods.entrySet()) {
             registry.registerMethod(java.net.ServerSocket.class, entry.getKey(), entry.getValue());
         }
     }
-    
+
 
 }

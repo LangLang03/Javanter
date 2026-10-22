@@ -122,4 +122,31 @@ final class ArrayFactory {
         Class<?> primitive = TypeConstants.getPrimitiveClass(typeName);
         return primitive != null ? primitive : Object.class;
     }
+    /**
+     * Stores a value into an array slot, converting it to the component type
+     * (primitive arrays get their primitive value, e.g. an Integer into a long[]).
+     */
+    static void setElement(Object array, int index, Object value,
+                           cn.langlang.javanter.interpreter.Interpreter interpreter) {
+        if (array instanceof Object[]) {
+            ((Object[]) array)[index] = value;
+        } else if (array instanceof int[]) {
+            ((int[]) array)[index] = interpreter.toInt(value);
+        } else if (array instanceof long[]) {
+            ((long[]) array)[index] = interpreter.toLong(value);
+        } else if (array instanceof double[]) {
+            ((double[]) array)[index] = interpreter.toDouble(value);
+        } else if (array instanceof float[]) {
+            ((float[]) array)[index] = interpreter.toFloat(value);
+        } else if (array instanceof boolean[]) {
+            ((boolean[]) array)[index] = interpreter.toBoolean(value);
+        } else if (array instanceof char[]) {
+            ((char[]) array)[index] = interpreter.toChar(value);
+        } else if (array instanceof byte[]) {
+            ((byte[]) array)[index] = interpreter.toByte(value);
+        } else if (array instanceof short[]) {
+            ((short[]) array)[index] = interpreter.toShort(value);
+        }
+    }
+
 }

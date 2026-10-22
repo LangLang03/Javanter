@@ -144,6 +144,10 @@ public class DeclarationParser {
             typeParameters = typeParser.parseTypeParameters();
         }
         
+        if (reader.match(TokenType.VAR)) {
+            throw new Parser.ParseError(reader.previous(),
+                    "'var' is not allowed in field declarations or as a return type");
+        }
         Type type = typeParser.parseType();
         String name = expressionParser.consumeIdentifier("Expected member name");
         
@@ -247,10 +251,11 @@ public class DeclarationParser {
         List<Annotation> annotations = modifierAndAnnotationParser.parseAnnotations();
         int modifiers = modifierAndAnnotationParser.parseModifiers();
         
-        Type type = typeParser.parseType();
-        if (type.getName().equals("var")) {
-            throw new Parser.ParseError(type.getToken(), "'var' is not allowed in parameter types");
+        if (reader.match(TokenType.VAR)) {
+            throw new Parser.ParseError(reader.previous(),
+                    "'var' is not allowed in parameter types");
         }
+        Type type = typeParser.parseType();
         boolean isVarArgs = reader.match(TokenType.ELLIPSIS);
         
         String name = expressionParser.consumeIdentifier("Expected parameter name");
@@ -317,6 +322,10 @@ public class DeclarationParser {
             typeParameters = typeParser.parseTypeParameters();
         }
         
+        if (reader.match(TokenType.VAR)) {
+            throw new Parser.ParseError(reader.previous(),
+                    "'var' is not allowed in field declarations or as a return type");
+        }
         Type type = typeParser.parseType();
         String name = expressionParser.consumeIdentifier("Expected member name");
         
@@ -343,6 +352,7 @@ public class DeclarationParser {
         List<MethodDeclaration> methods = new ArrayList<>();
         List<ConstructorDeclaration> constructors = new ArrayList<>();
         List<TypeDeclaration> nestedTypes = new ArrayList<>();
+        List<InitializerBlock> initializers = new ArrayList<>();
         
         if (!reader.check(TokenType.RBRACE)) {
             constants = parseEnumConstants();
@@ -358,6 +368,8 @@ public class DeclarationParser {
                         constructors.add((ConstructorDeclaration) member);
                     } else if (member instanceof TypeDeclaration) {
                         nestedTypes.add((TypeDeclaration) member);
+                    } else if (member instanceof InitializerBlock) {
+                        initializers.add((InitializerBlock) member);
                     }
                 }
             }
@@ -366,7 +378,7 @@ public class DeclarationParser {
         reader.consume(TokenType.RBRACE, "Expected '}' after enum body");
         
         return new EnumDeclaration(token, name, modifiers, annotations, interfaces, constants,
-                                  fields, methods, constructors, nestedTypes);
+                                  fields, methods, constructors, nestedTypes, initializers);
     }
     
     public List<EnumConstant> parseEnumConstants() {
@@ -499,6 +511,7 @@ public class DeclarationParser {
         List<FieldDeclaration> staticFields = new ArrayList<>();
         List<TypeDeclaration> nestedTypes = new ArrayList<>();
         List<ConstructorDeclaration> constructors = new ArrayList<>();
+        List<InitializerBlock> initializers = new ArrayList<>();
         
         while (!reader.check(TokenType.RBRACE) && !reader.check(TokenType.EOF)) {
             ASTNode member = parseRecordMember(name, components);
@@ -510,6 +523,8 @@ public class DeclarationParser {
                 nestedTypes.add((TypeDeclaration) member);
             } else if (member instanceof ConstructorDeclaration) {
                 constructors.add((ConstructorDeclaration) member);
+            } else if (member instanceof InitializerBlock) {
+                initializers.add((InitializerBlock) member);
             }
         }
         
@@ -517,7 +532,7 @@ public class DeclarationParser {
         
         return new RecordDeclaration(token, name, modifiers, annotations, typeParameters,
                                     components, implementsInterfaces, methods,
-                                    staticFields, nestedTypes, constructors);
+                                    staticFields, nestedTypes, constructors, initializers);
     }
     
     private RecordDeclaration.RecordComponent parseRecordComponent() {
@@ -538,6 +553,10 @@ public class DeclarationParser {
                                       List<RecordDeclaration.RecordComponent> components) {
         List<Annotation> annotations = modifierAndAnnotationParser.parseAnnotations();
         int modifiers = modifierAndAnnotationParser.parseModifiers();
+
+        if (reader.match(TokenType.LBRACE)) {
+            return parseInitializerBlock((modifiers & Modifier.STATIC) != 0, annotations);
+        }
         
         if (reader.check(TokenType.CLASS) || reader.check(TokenType.INTERFACE) || 
             reader.check(TokenType.ENUM) || reader.check(TokenType.RECORD) || reader.check(TokenType.AT)) {
@@ -567,6 +586,10 @@ public class DeclarationParser {
             typeParameters = typeParser.parseTypeParameters();
         }
         
+        if (reader.match(TokenType.VAR)) {
+            throw new Parser.ParseError(reader.previous(),
+                    "'var' is not allowed in field declarations or as a return type");
+        }
         Type type = typeParser.parseType();
         String name = expressionParser.consumeIdentifier("Expected member name");
         

@@ -6,11 +6,9 @@ import cn.langlang.javanter.ast.misc.Modifier;
 import cn.langlang.javanter.ast.misc.CompilationUnit;
 import cn.langlang.javanter.ast.type.Type;
 import cn.langlang.javanter.interpreter.*;
-import cn.langlang.javanter.runtime.exception.InterpreterException;
 import cn.langlang.javanter.analyzer.StaticAnalyzer;
 import cn.langlang.javanter.runtime.environment.Environment;
 import cn.langlang.javanter.runtime.model.*;
-import cn.langlang.javanter.runtime.nativesupport.NativeMethod;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
@@ -57,9 +55,9 @@ import java.util.function.*;
 public class JavaInterpreter {
     private final Interpreter interpreter;
     private final Environment globalEnv;
-    private final Map<String, CompilationUnit> loadedUnits;
     private final StaticAnalyzer staticAnalyzer;
     private String mainClassName;
+    private boolean mainClassExplicit;
 
     /**
      * Constructs a new JavaInterpreter with default settings.
@@ -69,7 +67,6 @@ public class JavaInterpreter {
     public JavaInterpreter() {
         this.interpreter = new Interpreter();
         this.globalEnv = interpreter.getGlobalEnvironment();
-        this.loadedUnits = new HashMap<>();
         this.staticAnalyzer = new StaticAnalyzer();
     }
 
@@ -95,17 +92,17 @@ public class JavaInterpreter {
      */
     public StaticAnalyzer.AnalysisResult lint(String source, String fileName) {
         String processedSource = preprocessSource(source);
-        
+
         if (fileName != null) {
             staticAnalyzer.setFileName(fileName);
         }
-        
+
         Lexer lexer = new Lexer(processedSource);
         List<Token> tokens = lexer.scanTokens();
-        
+
         Parser parser = new Parser(tokens);
         CompilationUnit ast = parser.parseCompilationUnit();
-        
+
         return staticAnalyzer.analyze(ast);
     }
 
@@ -121,9 +118,10 @@ public class JavaInterpreter {
         String fileName = new File(filePath).getName();
         return lint(source, fileName);
     }
-    
+
     public void setMainClassName(String className) {
         this.mainClassName = className;
+        this.mainClassExplicit = true;
     }
 
     /**
@@ -146,17 +144,8 @@ public class JavaInterpreter {
      * @param fileName Optional filename for error reporting
      */
     public void load(String source, String fileName) {
-        String trimmedSource = source.trim();
-
         String processedSource = preprocessSource(source);
-        
-        java.util.regex.Pattern classPattern = java.util.regex.Pattern.compile(
-            "(?:^|\\s)(?:public\\s+)?(?:abstract\\s+)?(?:final\\s+)?class\\s+(\\w+)");
-        java.util.regex.Matcher classMatcher = classPattern.matcher(processedSource);
-        if (classMatcher.find()) {
-            mainClassName = classMatcher.group(1);
-        }
-        
+
         if (fileName != null) {
             interpreter.setCurrentFileName(fileName);
         }
@@ -168,7 +157,14 @@ public class JavaInterpreter {
         CompilationUnit ast = parser.parseCompilationUnit();
 
         interpreter.interpretDeclarations(ast);
-        loadedUnits.put(source.hashCode() + "", ast);
+
+        // Main class selection is delegated to the interpreter, which picks the first
+        // declaration that actually has a main method (the first class in the file is
+        // not necessarily the entry point). Each load re-detects it so that reusing an
+        // interpreter for many snippets does not keep a stale entry point.
+        if (!mainClassExplicit) {
+            mainClassName = interpreter.getDetectedMainClass();
+        }
     }
 
     /**
@@ -237,66 +233,72 @@ public class JavaInterpreter {
      * @return Preprocessed source with proper class declaration if needed
      */
     private String preprocessSource(String source) {
-        String trimmedSource = source.trim();
-        
-        java.util.regex.Pattern classPattern = java.util.regex.Pattern.compile(
-            "(?:^|\\s)(?:public\\s+)?(?:abstract\\s+)?(?:final\\s+)?class\\s+\\w");
-        boolean hasClassDeclaration = classPattern.matcher(trimmedSource).find();
-        
-        java.util.regex.Pattern interfacePattern = java.util.regex.Pattern.compile(
-            "(?:^|\\s)(?:public\\s+)?interface\\s+\\w");
-        boolean hasInterfaceDeclaration = interfacePattern.matcher(trimmedSource).find();
-        
-        java.util.regex.Pattern enumPattern = java.util.regex.Pattern.compile(
-            "(?:^|\\s)(?:public\\s+)?enum\\s+\\w");
-        boolean hasEnumDeclaration = enumPattern.matcher(trimmedSource).find();
-        
-        java.util.regex.Pattern annotationPattern = java.util.regex.Pattern.compile(
-            "(?:^|\\s)(?:public\\s+)?@interface\\s+\\w");
-        boolean hasAnnotationDeclaration = annotationPattern.matcher(trimmedSource).find();
-        
-        boolean isFullJavaFile = hasClassDeclaration || hasInterfaceDeclaration || 
-                                 hasEnumDeclaration || hasAnnotationDeclaration ||
-                                 trimmedSource.startsWith("package ");
-        
-        if (!isFullJavaFile) {
-            String imports = "";
-            String body = source;
-            
-            java.util.regex.Pattern importPattern = java.util.regex.Pattern.compile(
-                "(import\\s+(?:static\\s+)?[\\w.]+(?:\\.\\*)?\\s*;\\s*)+");
-            java.util.regex.Matcher matcher = importPattern.matcher(source);
-            if (matcher.find()) {
-                imports = matcher.group();
-                body = source.substring(matcher.end());
-            }
-            
-            return imports + "\npublic class Script { public static void main(String[] args) throws Exception { " + body + " } }";
+        if (isFullJavaFile(source)) {
+            return source;
         }
-        
-        return source;
+
+        // Script snippet: keep imports outside the synthesized class body.
+        String imports = "";
+        String body = source;
+        java.util.regex.Pattern importPattern = java.util.regex.Pattern.compile(
+            "(import\\s+(?:static\\s+)?[\\w.]+(?:\\.\\*)?\\s*;\\s*)+");
+        java.util.regex.Matcher matcher = importPattern.matcher(source);
+        if (matcher.find()) {
+            imports = matcher.group();
+            body = source.substring(matcher.end());
+        }
+        return imports + "\npublic class Script { public static void main(String[] args) throws Exception { "
+                + body + " } }";
     }
-    
+
+    /**
+     * Determines whether the source declares a compilation unit (class/interface/
+     * enum/record/annotation or a package declaration) by scanning tokens. A regular
+     * expression cannot distinguish real declarations from text inside comments or
+     * string literals.
+     */
+    private boolean isFullJavaFile(String source) {
+        try {
+            List<Token> tokens = new Lexer(source).scanTokens();
+            for (int i = 0; i < tokens.size(); i++) {
+                TokenType type = tokens.get(i).getType();
+                if (type == TokenType.PACKAGE || type == TokenType.CLASS
+                        || type == TokenType.INTERFACE || type == TokenType.ENUM
+                        || type == TokenType.RECORD) {
+                    return true;
+                }
+                if (type == TokenType.AT && i + 1 < tokens.size()
+                        && tokens.get(i + 1).getType() == TokenType.INTERFACE) {
+                    return true;
+                }
+            }
+        } catch (RuntimeException e) {
+            // Let the parser report lexical/parse errors for the fragment.
+            return false;
+        }
+        return false;
+    }
+
     public void registerVariable(String name, Object value) {
         globalEnv.defineVariable(name, value);
     }
-    
+
     public Object getVariable(String name) {
         return globalEnv.getVariable(name);
     }
-    
+
     public void setVariable(String name, Object value) {
         globalEnv.setVariable(name, value);
     }
-    
+
     public boolean hasVariable(String name) {
         return globalEnv.hasVariable(name);
     }
-    
+
     public void registerFunction(String name, Function<Object[], Object> function) {
         globalEnv.defineVariable(name, function);
     }
-    
+
     public Object invokeFunction(String name, Object... args) {
         Object func = globalEnv.getVariable(name);
         if (func instanceof Function) {
@@ -306,71 +308,71 @@ public class JavaInterpreter {
         }
         throw new RuntimeException("Not a function: " + name);
     }
-    
+
     public ScriptClass getClass(String name) {
         return globalEnv.getClass(name);
     }
-    
+
     public ScriptField getField(String className, String fieldName) {
         ScriptClass scriptClass = globalEnv.getClass(className);
         if (scriptClass == null) return null;
         return scriptClass.getField(fieldName);
     }
-    
+
     public Collection<ScriptField> getFields(String className) {
         ScriptClass scriptClass = globalEnv.getClass(className);
         if (scriptClass == null) return java.util.Collections.emptyList();
         return scriptClass.getAllFields();
     }
-    
+
     public List<ScriptMethod> getMethods(String className, String methodName) {
         ScriptClass scriptClass = globalEnv.getClass(className);
         if (scriptClass == null) return new ArrayList<>();
         return scriptClass.getMethods(methodName);
     }
-    
+
     public Map<String, List<ScriptMethod>> getAllMethods(String className) {
         ScriptClass scriptClass = globalEnv.getClass(className);
         if (scriptClass == null) return new LinkedHashMap<>();
         return scriptClass.getMethods();
     }
-    
+
     public List<ScriptMethod> getConstructors(String className) {
         ScriptClass scriptClass = globalEnv.getClass(className);
         if (scriptClass == null) return new ArrayList<>();
         return scriptClass.getConstructors();
     }
-    
+
     public List<ScriptClass> getNestedTypes(String className) {
         ScriptClass scriptClass = globalEnv.getClass(className);
         if (scriptClass == null) return new ArrayList<>();
         return new ArrayList<>(scriptClass.getNestedTypes());
     }
-    
+
     public List<Type> getPermittedSubtypes(String className) {
         ScriptClass scriptClass = globalEnv.getClass(className);
         if (scriptClass == null) return new ArrayList<>();
         return scriptClass.getPermittedSubtypes();
     }
-    
+
     public int getModifiers(String className) {
         ScriptClass scriptClass = globalEnv.getClass(className);
         if (scriptClass == null) return 0;
         return scriptClass.getModifiers();
     }
-    
+
     public boolean isSealed(String className) {
         ScriptClass scriptClass = globalEnv.getClass(className);
         if (scriptClass == null) return false;
         return scriptClass.isSealed();
     }
-    
+
     public boolean isRecord(String className) {
         ScriptClass scriptClass = globalEnv.getClass(className);
         if (scriptClass == null) return false;
         return scriptClass.isRecord();
     }
-    
+
     public Object newInstance(String className, Object... args) {
         ScriptClass scriptClass = globalEnv.getClass(className);
         if (scriptClass == null) {
@@ -381,7 +383,7 @@ public class JavaInterpreter {
         // Delegates to the same construction path as the `new` expression.
         return interpreter.instantiate(scriptClass, effectiveArgs);
     }
-    
+
     public Object invokeMethod(Object target, String methodName, Object... args) {
         List<Object> effectiveArgs = args != null ? Arrays.asList(args) : new ArrayList<>();
         if (target instanceof RuntimeObject) {
@@ -395,28 +397,26 @@ public class JavaInterpreter {
         throw new RuntimeException("Cannot invoke method: " + methodName
                 + " on " + (target != null ? target.getClass().getName() : "null"));
     }
-    
+
     public Object invokeStaticMethod(String className, String methodName, Object... args) {
         ScriptClass scriptClass = globalEnv.getClass(className);
         if (scriptClass == null) {
             throw new RuntimeException("Class not found: " + className);
         }
-        
-        ScriptMethod method = scriptClass.getMethod(methodName, Arrays.asList(args));
-        if (method instanceof NativeMethod) {
-            return ((NativeMethod) method).getNativeImplementation().apply(null, args);
-        }
-        throw new RuntimeException("Method not found: " + methodName);
+        List<Object> effectiveArgs = args != null ? Arrays.asList(args) : new ArrayList<>();
+        // Delegates to the engine so script-declared static methods (not only native
+        // ones) and normal call-stack/environment setup are used.
+        return interpreter.invokeStaticMethod(scriptClass, methodName, effectiveArgs);
     }
-    
+
     public Environment getGlobalEnvironment() {
         return globalEnv;
     }
-    
+
     public Interpreter getInterpreter() {
         return interpreter;
     }
-    
+
     public void addAnnotationProcessor(cn.langlang.javanter.annotation.AnnotationProcessor processor) {
         interpreter.addAnnotationProcessor(processor);
     }
@@ -439,19 +439,69 @@ public class JavaInterpreter {
         for (Map.Entry<String, Object> entry : context.entrySet()) {
             globalEnv.defineVariable(entry.getKey(), entry.getValue());
         }
-        
+        Map<String, Object> before = globalEnv.getLocalVariables();
+
         try {
-            Object result = execute(code);
-            
-            Map<String, Object> modifiedVars = new HashMap<>();
-            for (String name : context.keySet()) {
-                modifiedVars.put(name, globalEnv.getVariable(name));
-            }
-            
+            Object result = isFullJavaFile(code) ? execute(code) : executeSnippet(code);
+            Map<String, Object> modifiedVars = collectScriptVariables(context, before);
             return new ScriptResult(result, modifiedVars, true, null);
         } catch (Exception e) {
+            interpreter.takeScriptVariables();
             return new ScriptResult(null, context, false, e);
         }
+    }
+
+    /** Parses a snippet wrapper and executes its main body in a capturable scope. */
+    private Object executeSnippet(String code) {
+        String processed = preprocessSource(code);
+        List<Token> tokens = new Lexer(processed).scanTokens();
+        CompilationUnit ast = new Parser(tokens).parseCompilationUnit();
+        interpreter.interpretDeclarations(ast);
+        ScriptClass scriptClass = globalEnv.getClass("Script");
+        if (scriptClass == null) {
+            return null;
+        }
+        List<ScriptMethod> mains = scriptClass.getMethods("main");
+        if (mains.isEmpty() || mains.get(0).getBody() == null) {
+            return null;
+        }
+        interpreter.executeScriptMain(scriptClass, mains.get(0));
+        return null;
+    }
+
+    /**
+     * Collects the variables visible after a script run: the injected context values,
+     * globals the script created, and locals declared by the synthesized main wrapper.
+     */
+    private Map<String, Object> collectScriptVariables(Map<String, Object> context,
+                                                       Map<String, Object> before) {
+        Map<String, Object> variables = new LinkedHashMap<>();
+        for (String name : context.keySet()) {
+            variables.put(name, globalEnv.getVariable(name));
+        }
+        for (Map.Entry<String, Object> entry : globalEnv.getLocalVariables().entrySet()) {
+            if (!before.containsKey(entry.getKey())
+                    && !isInfrastructureValue(entry.getValue())) {
+                variables.put(entry.getKey(), entry.getValue());
+            }
+        }
+        for (Map.Entry<String, Object> entry : interpreter.takeScriptVariables().entrySet()) {
+            if (!"args".equals(entry.getKey())
+                    && !isInfrastructureValue(entry.getValue())) {
+                variables.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return variables;
+    }
+
+    /** Runtime bookkeeping values are not script-declared variables. */
+    private static boolean isInfrastructureValue(Object value) {
+        return value instanceof Class
+                || value instanceof ScriptClass
+                || value instanceof cn.langlang.javanter.runtime.nativesupport.StandardLibrary.StaticMethodHolder
+                || value instanceof cn.langlang.javanter.runtime.nativesupport.StandardLibrary.SystemHolder
+                || value instanceof cn.langlang.javanter.runtime.nativesupport.StaticImportRegistry.StaticMethodHolder
+                || value instanceof java.util.function.Function;
     }
 
     public ScriptResult executeScript(String code, List<ScriptField> fields, Map<String, Object> values) {
@@ -460,10 +510,10 @@ public class JavaInterpreter {
             Object value = values.get(name);
             globalEnv.defineVariable(name, value);
         }
-        
+
         try {
             Object result = execute(code);
-            
+
             Map<String, Object> modifiedVars = new HashMap<>();
             for (ScriptField field : fields) {
                 String name = field.getName();
@@ -473,7 +523,7 @@ public class JavaInterpreter {
                     modifiedVars.put(name, values.get(name));
                 }
             }
-            
+
             return new ScriptResult(result, modifiedVars, true, null);
         } catch (Exception e) {
             return new ScriptResult(null, values, false, e);
@@ -533,20 +583,20 @@ public class JavaInterpreter {
         public static final int ENUM = Modifier.ENUM;
         public static final int SEALED = Modifier.SEALED;
         public static final int NON_SEALED = Modifier.NON_SEALED;
-        
+
         public static String toString(int modifiers) {
             return Modifier.toString(modifiers);
         }
     }
-    
+
     public static void main(String[] args) {
         if (args.length == 0) {
             System.out.println("Usage: JavaInterpreter <file.java>");
             System.exit(1);
         }
-        
+
         JavaInterpreter interpreter = new JavaInterpreter();
-        
+
         try {
             interpreter.executeFile(args[0]);
         } catch (Exception e) {

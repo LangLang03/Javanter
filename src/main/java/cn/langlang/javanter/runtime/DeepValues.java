@@ -101,4 +101,43 @@ public final class DeepValues {
         }
         return result;
     }
+    /**
+     * Human-readable value formatting used by generated {@code toString} methods:
+     * arrays print their contents (matching the structural equality semantics),
+     * everything else uses {@link String#valueOf(Object)}.
+     */
+    public static String formatValue(Object value) {
+        if (value == null) {
+            return "null";
+        }
+        if (value instanceof Object[]) {
+            return java.util.Arrays.deepToString((Object[]) value);
+        }
+        if (value instanceof int[]) {
+            return java.util.Arrays.toString((int[]) value);
+        }
+        if (value instanceof long[]) {
+            return java.util.Arrays.toString((long[]) value);
+        }
+        if (value instanceof double[]) {
+            return java.util.Arrays.toString((double[]) value);
+        }
+        if (value instanceof float[]) {
+            return java.util.Arrays.toString((float[]) value);
+        }
+        if (value instanceof boolean[]) {
+            return java.util.Arrays.toString((boolean[]) value);
+        }
+        if (value instanceof char[]) {
+            return java.util.Arrays.toString((char[]) value);
+        }
+        if (value instanceof byte[]) {
+            return java.util.Arrays.toString((byte[]) value);
+        }
+        if (value instanceof short[]) {
+            return java.util.Arrays.toString((short[]) value);
+        }
+        return String.valueOf(value);
+    }
+
 }

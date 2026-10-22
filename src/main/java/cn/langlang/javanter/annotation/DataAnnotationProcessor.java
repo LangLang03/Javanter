@@ -1,12 +1,9 @@
 package cn.langlang.javanter.annotation;
 
 import cn.langlang.javanter.ast.declaration.*;
-import cn.langlang.javanter.ast.statement.LocalVariableDeclaration;
 import cn.langlang.javanter.ast.type.Type;
-import cn.langlang.javanter.ast.misc.Annotation;
 import cn.langlang.javanter.ast.misc.Modifier;
 import cn.langlang.javanter.runtime.model.ScriptClass;
-import cn.langlang.javanter.runtime.model.ScriptField;
 import cn.langlang.javanter.runtime.model.ScriptMethod;
 import cn.langlang.javanter.runtime.model.RuntimeObject;
 import java.util.*;
@@ -180,7 +177,9 @@ public class DataAnnotationProcessor extends AbstractAnnotationProcessor {
             for (FieldDeclaration field : instanceFieldsOf(classDecl)) {
                 if (!first) sb.append(", ");
                 first = false;
-                sb.append(field.getName()).append("=").append(obj.getField(field.getName()));
+                sb.append(field.getName()).append("=")
+                  .append(cn.langlang.javanter.runtime.DeepValues
+                          .formatValue(obj.getField(field.getName())));
             }
             sb.append(")");
             return sb.toString();
@@ -236,6 +235,14 @@ public class DataAnnotationProcessor extends AbstractAnnotationProcessor {
         return method;
     }
     
+    /**
+     * Generated no-arg constructor.
+     *
+     * <p>Note: like every native constructor in this interpreter it only initializes
+     * fields; it does not emit an explicit {@code super(...)} call. The construction
+     * chain still runs the superclass chain, but if the superclass has no no-arg
+     * constructor the interpreter cannot report a compile error and skips it.</p>
+     */
     private ScriptMethod createNoArgsConstructor(String className, ScriptClass declaringClass) {
         ScriptMethod method = new ScriptMethod(className, Modifier.PUBLIC,
             new Type(null, className, new ArrayList<>(), 0, new ArrayList<>()),
@@ -244,6 +251,11 @@ public class DataAnnotationProcessor extends AbstractAnnotationProcessor {
         return method;
     }
     
+    /**
+     * Generated all-args constructor: assigns every instance field from the matching
+     * parameter. Like {@link #createNoArgsConstructor}, it does not emit an explicit
+     * {@code super(...)} call (see the note there).
+     */
     private ScriptMethod createAllArgsConstructor(List<FieldDeclaration> instanceFields,
                                                   String className, ScriptClass declaringClass) {
         List<ParameterDeclaration> params = new ArrayList<>();

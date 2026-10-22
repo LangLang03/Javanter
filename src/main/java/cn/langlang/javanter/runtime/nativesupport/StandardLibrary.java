@@ -1,13 +1,7 @@
 package cn.langlang.javanter.runtime.nativesupport;
 
 import cn.langlang.javanter.runtime.ExecutionEngine;
-import cn.langlang.javanter.runtime.exception.ReturnException;
-import cn.langlang.javanter.runtime.exception.InterpreterException;
-import cn.langlang.javanter.ast.base.ASTNode;
-import cn.langlang.javanter.ast.declaration.InterfaceDeclaration;
 import cn.langlang.javanter.ast.expression.*;
-import cn.langlang.javanter.ast.statement.BlockStatement;
-import cn.langlang.javanter.ast.type.Type;
 import cn.langlang.javanter.runtime.environment.Environment;
 import cn.langlang.javanter.runtime.model.*;
 import java.util.*;
@@ -19,7 +13,7 @@ public class StandardLibrary {
     private static final int METHOD_MATCH_EXACT_TYPE = 10;
     private static final int METHOD_MATCH_PRIMITIVE = 5;
     private static final int METHOD_MATCH_COMPATIBLE = 1;
-    
+
     private final ExecutionEngine interpreter;
     private final Map<String, ScriptClass> standardClasses;
     private final NativeMethodRegistry methodRegistry;
@@ -30,7 +24,7 @@ public class StandardLibrary {
     private final ThreadFactory threadFactory;
     private final HostObjectFactory hostObjectFactory;
     private final ReflectionMemberDispatcher reflectionMembers;
-    
+
     public StandardLibrary(ExecutionEngine interpreter) {
         this.interpreter = interpreter;
         this.standardClasses = new HashMap<>();
@@ -42,19 +36,19 @@ public class StandardLibrary {
         this.threadFactory = new ThreadFactory(interpreter, lambdaSupport);
         this.hostObjectFactory = new HostObjectFactory(lambdaSupport);
         this.reflectionMembers = new ReflectionMemberDispatcher(interpreter, lambdaSupport);
-        
+
         initializeRegistries();
     }
-    
+
     private void initializeRegistries() {
         staticImportRegistry.registerMathFunctions();
         staticImportRegistry.registerSystemMembers();
         staticImportRegistry.registerClass("Math", Math.class);
         staticImportRegistry.registerClass("System", System.class);
-        
+
         methodRegistrar.registerAll();
     }
-    
+
     public void initializeStandardClasses(Environment env) {
         initializeSystem(env);
         initializeMath(env);
@@ -62,13 +56,13 @@ public class StandardLibrary {
         initializeString(env);
         initializeIO(env);
     }
-    
+
     private void initializeSystem(Environment env) {
         env.defineVariable("out", System.out);
         env.defineVariable("err", System.err);
         env.defineVariable("System", new SystemHolder());
     }
-    
+
     private void initializeMath(Environment env) {
         Map<String, Object> mathMethods = new HashMap<>();
         mathMethods.put("abs", (java.util.function.Function<Object, Object>) arg -> {
@@ -103,25 +97,25 @@ public class StandardLibrary {
         mathMethods.put("E", Math.E);
         env.defineVariable("Math", mathMethods);
     }
-    
+
     private void initializeCollections(Environment env) {
     }
-    
+
     private void initializeString(Environment env) {
     }
-    
+
     private void initializeIO(Environment env) {
     }
-    
+
     public Object invokeMethod(Object target, String methodName, List<Object> args) {
         if (target instanceof StaticMethodHolder) {
             return ((StaticMethodHolder) target).invoke(args);
         }
-        
+
         if (target instanceof StaticImportRegistry.StaticMethodHolder) {
             return ((StaticImportRegistry.StaticMethodHolder) target).invoke(args);
         }
-        
+
         if (target instanceof SystemHolder) {
             return ((SystemHolder) target).invokeMethod(methodName, args);
         }
@@ -130,41 +124,41 @@ public class StandardLibrary {
             // Script object extending a host class (e.g. anonymous Thread).
             return invokeMethod(((RuntimeObject) target).getHostObject(), methodName, args);
         }
-        
+
         if (target instanceof Class) {
             return reflectionMembers.invokeClassMethod((Class<?>) target, methodName, args);
         }
-        
+
         if (target instanceof ScriptClass) {
             return reflectionMembers.invokeScriptClassMethod((ScriptClass) target, methodName, args);
         }
-        
+
         if (target instanceof ScriptMethod) {
             return reflectionMembers.invokeScriptMethodMethod((ScriptMethod) target, methodName, args);
         }
-        
+
         if (target instanceof ScriptField) {
             return reflectionMembers.invokeScriptFieldMethod((ScriptField) target, methodName, args);
         }
-        
+
         if (target instanceof Method) {
             return reflectionMembers.invokeReflectionMethod((Method) target, methodName, args);
         }
-        
+
         if (target instanceof Field) {
             return reflectionMembers.invokeFieldMethod((Field) target, methodName, args);
         }
-        
+
         if (target instanceof Constructor) {
             return reflectionMembers.invokeConstructorMethod((Constructor<?>) target, methodName, args);
         }
-        
+
         Class<?> targetClass = target.getClass();
         NativeMethodRegistry.MethodHandler handler = findMethodHandler(targetClass, methodName);
         if (handler != null) {
             return handler.invoke(target, methodName, args);
         }
-        
+
         if (target instanceof Map) {
             Map<?, ?> map = (Map<?, ?>) target;
             Object methodValue = map.get(methodName);
@@ -178,26 +172,26 @@ public class StandardLibrary {
                 }
             }
         }
-        
+
         if (methodName.equals("getClass") && args.isEmpty()) {
             return target.getClass();
         }
-        
+
         if (methodName.equals("hashCode") && args.isEmpty()) {
             return target.hashCode();
         }
-        
+
         if (methodName.equals("toString") && args.isEmpty()) {
             return target.toString();
         }
-        
+
         if (methodName.equals("equals") && args.size() == 1) {
             return target.equals(args.get(0));
         }
-        
+
         return invokeByReflection(target, methodName, args);
     }
-    
+
     private NativeMethodRegistry.MethodHandler findMethodHandler(Class<?> targetClass, String methodName) {
         NativeMethodRegistry.MethodHandler handler = methodRegistry.getMethodHandler(targetClass, methodName);
         if (handler != null) {
@@ -242,10 +236,10 @@ public class StandardLibrary {
                 methodRegistry.getMethodRegistry().get(type);
         return handlers != null ? handlers.get(methodName) : null;
     }
-    
+
     private Object invokeByReflection(Object target, String methodName, List<Object> args) {
         List<Object> effectiveArgs = args != null ? args : new ArrayList<>();
-        java.lang.reflect.Method bestMatch = ReflectionInvoker.findBestMatch(
+        java.lang.reflect.Method bestMatch = ReflectionMatcher.findBestMatch(
                 target.getClass(), methodName, effectiveArgs, true, lambdaConverter());
         if (bestMatch != null) {
             return ReflectionInvoker.invokeMethod(target, bestMatch, effectiveArgs, lambdaConverter());
@@ -279,17 +273,17 @@ public class StandardLibrary {
             return;
         }
         visited.add(clazz);
-        
+
         for (Class<?> iface : clazz.getInterfaces()) {
             if (!interfaces.contains(iface)) {
                 interfaces.add(iface);
                 collectAllInterfaces(iface, interfaces, visited);
             }
         }
-        
+
         collectAllInterfaces(clazz.getSuperclass(), interfaces, visited);
     }
-    
+
     public Object getField(Object target, String fieldName) {
         if (target instanceof RuntimeObject) {
             ScriptField field = ((RuntimeObject) target).getScriptClass().getField(fieldName);
@@ -310,67 +304,86 @@ public class StandardLibrary {
                 return ((Object[]) target).length;
             }
         }
-        
+
         if (target instanceof byte[]) {
             if (fieldName.equals("length")) {
                 return ((byte[]) target).length;
             }
         }
-        
+
         if (target instanceof int[]) {
             if (fieldName.equals("length")) {
                 return ((int[]) target).length;
             }
         }
-        
+
         if (target instanceof long[]) {
             if (fieldName.equals("length")) {
                 return ((long[]) target).length;
             }
         }
-        
+
         if (target instanceof double[]) {
             if (fieldName.equals("length")) {
                 return ((double[]) target).length;
             }
         }
-        
+
         if (target instanceof char[]) {
             if (fieldName.equals("length")) {
                 return ((char[]) target).length;
             }
         }
-        
+
         if (target instanceof boolean[]) {
             if (fieldName.equals("length")) {
                 return ((boolean[]) target).length;
             }
         }
-        
+
         if (target instanceof Map) {
             Map<?, ?> map = (Map<?, ?>) target;
             return map.get(fieldName);
         }
-        
-        return null;
+
+        // Unknown member access must fail loudly; returning null here made typos and
+        // lost nested-type lookups look like valid reads.
+        throw new RuntimeException("Field '" + fieldName + "' not found on "
+                + (target == null ? "null" : target.getClass().getName()));
     }
-    
-    public Object createObject(String typeName, List<Object> args) {
-        if (typeName.equals("Thread") || typeName.equals("java.lang.Thread")) {
+
+    /**
+     * Executes a method reference value directly (binding-free invocation path).
+     * Kept here so both direct calls and host functional-interface conversion use one
+     * implementation.
+     */
+    public Object invokeMethodReference(
+            cn.langlang.javanter.ast.expression.MethodReferenceExpression methodRef,
+            List<Object> args) {
+        return lambdaSupport.invokeMethodReference(
+                new cn.langlang.javanter.runtime.model.MethodReferenceObject(
+                        methodRef, interpreter.getCurrentEnv()),
+                args != null ? args : new ArrayList<>());
+    }
+
+    public Object createObject(Class<?> type, List<Object> args) {
+        if (type == Thread.class) {
             return threadFactory.create(args);
         }
-        
-        Function<List<Object>, Object> constructor = constructorRegistry.getConstructor(typeName);
+        Function<List<Object>, Object> constructor =
+                constructorRegistry.getConstructor(type.getName());
+        if (constructor == null) {
+            constructor = constructorRegistry.getConstructor(type.getSimpleName());
+        }
         if (constructor != null) {
             Object result = constructor.apply(args);
             if (result != null) {
                 return result;
             }
         }
-        
-        return hostObjectFactory.createByReflection(typeName, args);
+        return hostObjectFactory.createByReflection(type, args);
     }
-    
+
     /** Converts a script lambda/method reference to a host functional interface object. */
     public Object convertFunctionalArgument(Object value, Class<?>[] interfaces) {
         return lambdaSupport.convertFunctional(value, interfaces);
@@ -379,15 +392,15 @@ public class StandardLibrary {
     public ScriptClass getStandardClass(String name) {
         return standardClasses.get(name);
     }
-    
+
     public Object resolveStaticImport(String name) {
         return staticImportRegistry.resolve(name);
     }
-    
+
     public StaticImportRegistry getStaticImportRegistry() {
         return staticImportRegistry;
     }
-    
+
     public static class SystemHolder {
         public Object getField(String name) {
             if (name.equals("out")) return System.out;
@@ -395,7 +408,7 @@ public class StandardLibrary {
             if (name.equals("in")) return System.in;
             return null;
         }
-        
+
         public Object invokeMethod(String methodName, List<Object> args) {
             if (methodName.equals("currentTimeMillis")) {
                 return System.currentTimeMillis();
@@ -414,26 +427,26 @@ public class StandardLibrary {
             return null;
         }
     }
-    
+
     public class StaticMethodHolder {
         private final String methodName;
-        
+
         public StaticMethodHolder(String methodName) {
             this.methodName = methodName;
         }
-        
+
         public Object invoke(List<Object> args) {
             return invokeStaticMethod(methodName, args);
         }
     }
-    
+
     private Object invokeStaticMethod(String methodName, List<Object> args) {
         try {
             switch (methodName) {
                 case "sqrt":
                     return Math.sqrt(((Number) args.get(0)).doubleValue());
                 case "pow":
-                    return Math.pow(((Number) args.get(0)).doubleValue(), 
+                    return Math.pow(((Number) args.get(0)).doubleValue(),
                                    ((Number) args.get(1)).doubleValue());
                 case "abs":
                     Object arg = args.get(0);
@@ -445,13 +458,13 @@ public class StandardLibrary {
                 case "max":
                     Object a = args.get(0);
                     Object b = args.get(1);
-                    if (a instanceof Integer && b instanceof Integer) 
+                    if (a instanceof Integer && b instanceof Integer)
                         return Math.max((Integer) a, (Integer) b);
                     return Math.max(((Number) a).doubleValue(), ((Number) b).doubleValue());
                 case "min":
                     Object minA = args.get(0);
                     Object minB = args.get(1);
-                    if (minA instanceof Integer && minB instanceof Integer) 
+                    if (minA instanceof Integer && minB instanceof Integer)
                         return Math.min((Integer) minA, (Integer) minB);
                     return Math.min(((Number) minA).doubleValue(), ((Number) minB).doubleValue());
                 case "sin":
@@ -479,6 +492,6 @@ public class StandardLibrary {
             throw new RuntimeException("Static method error: " + e.getMessage(), e);
         }
     }
-    
+
 
 }

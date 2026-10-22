@@ -1,6 +1,7 @@
 package cn.langlang.javanter.ast.declaration;
 
 import cn.langlang.javanter.ast.base.ASTVisitor;
+import cn.langlang.javanter.ast.declaration.InitializerBlock;
 import cn.langlang.javanter.ast.misc.Annotation;
 import cn.langlang.javanter.ast.type.Type;
 import cn.langlang.javanter.ast.type.TypeParameter;
@@ -14,6 +15,7 @@ public class RecordDeclaration extends TypeDeclaration {
     private final List<FieldDeclaration> staticFields;
     private final List<TypeDeclaration> nestedTypes;
     private final List<ConstructorDeclaration> constructors;
+    private final List<InitializerBlock> initializers;
     
     public RecordDeclaration(Token token, String name, int modifiers,
                             List<Annotation> annotations,
@@ -36,7 +38,22 @@ public class RecordDeclaration extends TypeDeclaration {
                             List<FieldDeclaration> staticFields,
                             List<TypeDeclaration> nestedTypes,
                             List<ConstructorDeclaration> constructors) {
+        this(token, name, modifiers, annotations, typeParameters, components, implementsInterfaces,
+                methods, staticFields, nestedTypes, constructors, new ArrayList<>());
+    }
+
+    public RecordDeclaration(Token token, String name, int modifiers,
+                            List<Annotation> annotations,
+                            List<TypeParameter> typeParameters,
+                            List<RecordComponent> components,
+                            List<Type> implementsInterfaces,
+                            List<MethodDeclaration> methods,
+                            List<FieldDeclaration> staticFields,
+                            List<TypeDeclaration> nestedTypes,
+                            List<ConstructorDeclaration> constructors,
+                            List<InitializerBlock> initializers) {
         super(token, name, modifiers, annotations, typeParameters);
+        this.initializers = initializers != null ? initializers : new ArrayList<>();
         this.components = components != null ? components : new ArrayList<>();
         this.implementsInterfaces = implementsInterfaces != null ? implementsInterfaces : new ArrayList<>();
         this.methods = methods != null ? methods : new ArrayList<>();
@@ -52,6 +69,7 @@ public class RecordDeclaration extends TypeDeclaration {
     public List<TypeDeclaration> getNestedTypes() { return nestedTypes; }
     /** Explicit canonical/compact constructors (empty when generated). */
     public List<ConstructorDeclaration> getConstructors() { return constructors; }
+    public List<InitializerBlock> getInitializers() { return initializers; }
     
     @Override
     public <R> R accept(ASTVisitor<R> visitor) {

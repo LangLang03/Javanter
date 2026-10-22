@@ -14,7 +14,7 @@ import java.util.*;
 
 /**
  * Annotation / record-component / type-variable metadata helpers for script
- * reflection. Extracted from {@code ScriptReflectionDispatcher} to keep that class
+ * reflection. Extracted from the former script reflection dispatcher to keep it
  * focused on member dispatch.
  */
 class ScriptReflectionMetadata {

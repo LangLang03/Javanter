@@ -72,7 +72,7 @@ public final class ExceptionMatcher {
         }
 
         try {
-            Class<?> catchType = Class.forName(
+            Class<?> catchType = cn.langlang.javanter.runtime.ClassLoading.loadClass(
                     typeName.contains(".") ? typeName : "java.lang." + typeName);
             return catchType.isAssignableFrom(exceptionClass);
         } catch (ClassNotFoundException ex) {

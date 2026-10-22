@@ -11,10 +11,12 @@ import cn.langlang.javanter.runtime.ExceptionConstants;
 import cn.langlang.javanter.runtime.environment.Environment;
 import cn.langlang.javanter.runtime.model.RuntimeObject;
 import cn.langlang.javanter.runtime.model.ScriptClass;
+import cn.langlang.javanter.runtime.model.ScriptClassBuilder;
 import cn.langlang.javanter.runtime.model.ScriptField;
 import cn.langlang.javanter.runtime.model.ScriptMethod;
 import cn.langlang.javanter.runtime.nativesupport.MethodBuilder;
 import cn.langlang.javanter.runtime.nativesupport.ReflectionInvoker;
+import cn.langlang.javanter.runtime.nativesupport.ReflectionMatcher;
 import org.junit.jupiter.api.*;
 
 import java.io.IOException;
@@ -268,7 +270,7 @@ public class CoreModelRegressionTest {
     public void testReflectionFindsDeclaredNonPublicMethods() {
         ReflectionTarget target = new ReflectionTarget();
         java.lang.reflect.Method method =
-            ReflectionInvoker.findBestMatch(ReflectionTarget.class, "secret", List.of(5), true);
+            ReflectionMatcher.findBestMatch(ReflectionTarget.class, "secret", List.of(5), true);
         assertNotNull(method, "declared (private) method must be found when requested");
         assertEquals("secret-5", ReflectionInvoker.invokeMethod(target, method, List.of(5)));
     }
@@ -277,7 +279,7 @@ public class CoreModelRegressionTest {
     public void testReflectionOverloadResolutionUsesArgumentTypes() {
         ReflectionTarget target = new ReflectionTarget();
         java.lang.reflect.Method method =
-            ReflectionInvoker.findBestMatch(ReflectionTarget.class, "pick", List.of("x"));
+            ReflectionMatcher.findBestMatch(ReflectionTarget.class, "pick", List.of("x"));
         assertNotNull(method);
         assertEquals("string", ReflectionInvoker.invokeMethod(target, method, List.of("x")));
     }
@@ -286,7 +288,7 @@ public class CoreModelRegressionTest {
     public void testReflectionConvertsArguments() {
         ReflectionTarget target = new ReflectionTarget();
         java.lang.reflect.Method method =
-            ReflectionInvoker.findBestMatch(ReflectionTarget.class, "pick", List.of(1L));
+            ReflectionMatcher.findBestMatch(ReflectionTarget.class, "pick", List.of(1L));
         assertNotNull(method);
         assertEquals("int", ReflectionInvoker.invokeMethod(target, method, List.of(1L)));
     }
@@ -300,10 +302,12 @@ public class CoreModelRegressionTest {
     @Test
     public void testReflectionVarArgsArrayNotWrappedTwice() {
         VarArgsTarget target = new VarArgsTarget();
+        List<Object> args = new ArrayList<>();
+        args.add(new String[]{"a", "b"});
         java.lang.reflect.Method method =
-            ReflectionInvoker.findBestMatch(VarArgsTarget.class, "join", List.of(new String[]{"a", "b"}));
+            ReflectionMatcher.findBestMatch(VarArgsTarget.class, "join", args);
         assertNotNull(method);
-        assertEquals("a-b", ReflectionInvoker.invokeMethod(target, method, List.of(new String[]{"a", "b"})));
+        assertEquals("a-b", ReflectionInvoker.invokeMethod(target, method, args));
     }
 
     public static class ThrowingTarget {
@@ -316,7 +320,7 @@ public class CoreModelRegressionTest {
     public void testReflectionPreservesCheckedExceptionCause() {
         ThrowingTarget target = new ThrowingTarget();
         java.lang.reflect.Method method =
-            ReflectionInvoker.findBestMatch(ThrowingTarget.class, "fail", List.of());
+            ReflectionMatcher.findBestMatch(ThrowingTarget.class, "fail", List.of());
         assertNotNull(method);
         RuntimeException thrown = assertThrows(RuntimeException.class,
             () -> ReflectionInvoker.invokeMethod(target, method, List.of()));
@@ -393,7 +397,7 @@ public class CoreModelRegressionTest {
         RuntimeObject.setCurrentContext(interpreter);
         Environment env = interpreter.getGlobalEnvironment();
         ScriptClass service = env.registerClass("Service");
-        service.registerMethod("ping", (target, args) -> "pong");
+        ScriptClassBuilder.registerMethod(service, "ping", (target, args) -> "pong");
         RuntimeObject instance = new RuntimeObject(service);
         assertEquals("pong", instance.invokeMethod("ping", (List<Object>) null));
     }

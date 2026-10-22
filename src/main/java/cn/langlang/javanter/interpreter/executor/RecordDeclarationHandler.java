@@ -23,21 +23,24 @@ class RecordDeclarationHandler {
     Object handle(RecordDeclaration node) {
         String name = node.getName();
         String qualifiedName = interpreter.qualifyClassName(name);
-        
+
         List<ScriptClass> interfaces = new ArrayList<>();
         for (Type iface : node.getImplementsInterfaces()) {
             interfaces.add(interpreter.resolveClass(iface));
         }
-        
+
         ScriptClass recordClass = new ScriptClass(name, qualifiedName, Modifier.FINAL | Modifier.RECORD | node.getModifiers(),
                                                   null, interfaces, node);
-        
-        interpreter.getGlobalEnv().defineClass(name, recordClass);
+
+        if (!interpreter.isNestedRegistration()) {
+            interpreter.getGlobalEnv().defineClass(name, recordClass);
+        }
         if (!qualifiedName.equals(name)) {
             interpreter.getGlobalEnv().defineClass(qualifiedName, recordClass);
         }
-        interpreter.getLoadedClasses().put(name, recordClass);
-        
+        interpreter.getLoadedClasses().put(
+                interpreter.isNestedRegistration() ? qualifiedName : name, recordClass);
+
         for (RecordDeclaration.RecordComponent component : node.getComponents()) {
             ScriptField scriptField = new ScriptField(
                 component.getName(), Modifier.PRIVATE | Modifier.FINAL, component.getType(),
@@ -48,7 +51,7 @@ class RecordDeclarationHandler {
             if (hasUserAccessor(node, component)) {
                 continue;
             }
-            
+
             Type returnType = component.getType();
             List<ParameterDeclaration> accessorParams = new ArrayList<>();
             ScriptMethod accessor = new ScriptMethod(
@@ -66,7 +69,7 @@ class RecordDeclarationHandler {
             });
             recordClass.addMethod(accessor);
         }
-        
+
         for (MethodDeclaration method : node.getMethods()) {
             ScriptMethod scriptMethod = new ScriptMethod(
                 method.getName(), method.getModifiers(), method.getReturnType(),
@@ -75,7 +78,7 @@ class RecordDeclarationHandler {
             scriptMethod.setExceptionTypes(method.getExceptionTypes());
             recordClass.addMethod(scriptMethod);
         }
-        
+
         for (FieldDeclaration field : node.getStaticFields()) {
             ScriptField scriptField = new ScriptField(
                 field.getName(), field.getModifiers(), field.getType(),
@@ -93,12 +96,20 @@ class RecordDeclarationHandler {
             scriptMethod.setExceptionTypes(constructor.getExceptionTypes());
             recordClass.addConstructor(scriptMethod);
         }
-        
+
+        for (InitializerBlock init : node.getInitializers()) {
+            if (init.isStatic()) {
+                recordClass.addStaticInitializer(init);
+            } else {
+                recordClass.addInstanceInitializer(init);
+            }
+        }
+
         generateRecordMethods(recordClass, node);
-        
+
         return null;
     }
-    
+
     private void generateRecordMethods(ScriptClass recordClass, RecordDeclaration node) {
         Type stringType = new Type(null, "String", null, 0, null);
         List<ParameterDeclaration> toStringParams = new ArrayList<>();
@@ -122,7 +133,7 @@ class RecordDeclarationHandler {
             return sb.toString();
         });
         recordClass.addMethod(toStringMethod);
-        
+
         Type intType = new Type(null, "int", null, 0, null);
         List<ParameterDeclaration> hashCodeParams = new ArrayList<>();
         ScriptMethod hashCodeMethod = new ScriptMethod(
@@ -141,7 +152,7 @@ class RecordDeclarationHandler {
             return result;
         });
         recordClass.addMethod(hashCodeMethod);
-        
+
         Type objectType = new Type(null, "Object", null, 0, null);
         List<ParameterDeclaration> equalsParams = new ArrayList<>();
         equalsParams.add(new ParameterDeclaration(null, 0, objectType, "obj", false, new ArrayList<>()));
@@ -173,7 +184,7 @@ class RecordDeclarationHandler {
             return true;
         });
         recordClass.addMethod(equalsMethod);
-        
+
         if (!node.getConstructors().isEmpty()) {
             // Explicit canonical or compact constructor supplied by the record body.
             return;
@@ -212,7 +223,7 @@ class RecordDeclarationHandler {
         });
         recordClass.addConstructor(canonicalConstructor);
     }
-    
+
 
     /** Packs trailing constructor arguments into the varargs component array. */
     private Object packVarArgs(Type varArgsType, Object[] args, int from) {

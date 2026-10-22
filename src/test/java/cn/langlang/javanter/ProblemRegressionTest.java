@@ -4,6 +4,7 @@ import cn.langlang.javanter.api.JavaInterpreter;
 import cn.langlang.javanter.runtime.environment.Environment;
 import cn.langlang.javanter.runtime.model.RuntimeObject;
 import cn.langlang.javanter.runtime.model.ScriptClass;
+import cn.langlang.javanter.runtime.model.ScriptClassBuilder;
 import org.junit.jupiter.api.*;
 
 import java.io.ByteArrayOutputStream;
@@ -456,7 +457,7 @@ public class ProblemRegressionTest {
     public void testRuntimeObjectInvokeMethodWithNullArgs() {
         Environment env = interpreter.getGlobalEnvironment();
         ScriptClass service = env.registerClass("Service");
-        service.registerMethod("ping", (target, args) -> "pong");
+        ScriptClassBuilder.registerMethod(service, "ping", (target, args) -> "pong");
         Object instance = interpreter.newInstance("Service");
         assertTrue(instance instanceof RuntimeObject);
         RuntimeObject runtimeObject = (RuntimeObject) instance;

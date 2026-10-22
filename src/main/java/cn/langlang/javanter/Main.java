@@ -41,10 +41,12 @@ public class Main {
      * or with the -h/--help flag.
      */
     private static final String USAGE =
-        "Usage: java Main [options] <file.java>...\n" +
+        "Usage: java -jar Javanter.jar [options] <file.java>...\n" +
         "Options:\n" +
+        "  -exec <file>  Add a script file to execute (same as a positional file)\n" +
         "  -lint         Static analysis only (no execution)\n" +
-        "  -cp <path>    Additional classpath for imports\n" +
+        "  -cp <path>    Additional classpath for imports (repeatable; " +
+        System.getProperty("path.separator") + "-separated)\n" +
         "  -main <class> Specify main class name\n" +
         "  -v, --version Show version\n" +
         "  -h, --help    Show this help\n" +
@@ -93,6 +95,11 @@ public class Main {
                 case "-lint":
                     lintOnly = true;
                     break;
+                case "-exec":
+                    if (i + 1 < args.length) {
+                        files.add(args[++i]);
+                    }
+                    break;
                 case "-cp":
                     if (i + 1 < args.length) {
                         classpaths.add(args[++i]);
@@ -125,6 +132,8 @@ public class Main {
             }
         }
 
+        installAdditionalClasspath(classpaths);
+
         JavaInterpreter interpreter = new JavaInterpreter();
         interpreter.enableLombokStyleAnnotations();
 
@@ -132,7 +141,7 @@ public class Main {
             for (String file : files) {
                 String source = new String(Files.readAllBytes(Paths.get(file)), "UTF-8").trim();
                 String fileName = new File(file).getName();
-                
+
                 StaticAnalyzer.AnalysisResult result = interpreter.lint(source, fileName);
                 if (result.hasErrors()) {
                     result.printReport();
@@ -141,19 +150,19 @@ public class Main {
                 if (result.hasWarnings()) {
                     result.printReport();
                 }
-                
+
                 if (lintOnly) {
                     continue;
                 }
-                
+
                 interpreter.load(source, fileName);
             }
-            
+
             if (lintOnly) {
                 System.out.println("Static analysis passed.");
                 System.exit(0);
             }
-            
+
             if (mainClass != null) {
                 interpreter.setMainClassName(mainClass);
             }
@@ -170,5 +179,47 @@ public class Main {
             e.printStackTrace();
             System.exit(1);
         }
+    }
+
+    /**
+     * Makes {@code -cp} actually affect host-class resolution.
+     *
+     * <p>The interpreter resolves host classes through the thread context class
+     * loader (see {@code runtime.ClassLoading}), so installing a {@link URLClassLoader}
+     * here is enough - {@code Class.forName} in the interpreter used to only see its
+     * own classpath, which made {@code -cp} a silently ignored option.</p>
+     */
+    private static void installAdditionalClasspath(List<String> classpaths) {
+        if (classpaths.isEmpty()) {
+            return;
+        }
+        List<java.net.URL> urls = new ArrayList<>();
+        for (String entry : classpaths) {
+            for (String single : entry.split(java.io.File.pathSeparator)) {
+                if (single.isEmpty()) {
+                    continue;
+                }
+                Path path = Paths.get(single);
+                if (!Files.exists(path)) {
+                    System.err.println("Warning: classpath entry not found: " + single);
+                    continue;
+                }
+                try {
+                    urls.add(path.toUri().toURL());
+                } catch (java.net.MalformedURLException e) {
+                    System.err.println("Warning: invalid classpath entry: " + single);
+                }
+            }
+        }
+        if (urls.isEmpty()) {
+            return;
+        }
+        ClassLoader parent = Thread.currentThread().getContextClassLoader();
+        if (parent == null) {
+            parent = ClassLoader.getSystemClassLoader();
+        }
+        java.net.URLClassLoader loader = new java.net.URLClassLoader(
+                urls.toArray(new java.net.URL[0]), parent);
+        Thread.currentThread().setContextClassLoader(loader);
     }
 }

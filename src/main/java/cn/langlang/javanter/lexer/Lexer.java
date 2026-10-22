@@ -48,6 +48,9 @@ public class Lexer {
     int current = 0;
     int line = 1;
     int column = 1;
+    /** Position of the first character of the token currently being scanned. */
+    int startLine = 1;
+    int startColumn = 1;
     private final StringLiteralScanner stringLiteralScanner;
     
     private static final Map<String, TokenType> keywords;
@@ -167,6 +170,8 @@ public class Lexer {
      * </ul>
      */
     private void scanToken() {
+        startLine = line;
+        startColumn = column;
         char c = advance();
         
         switch (c) {
@@ -340,8 +345,10 @@ public class Lexer {
                 break;
             }
             if (peek() == '\n') {
+                advance();
                 line++;
                 column = 1;
+                continue;
             }
             advance();
         }
@@ -580,7 +587,7 @@ public class Lexer {
     
     void addToken(TokenType type, Object literal) {
         String lexeme = source.substring(start, current);
-        tokens.add(new Token(type, lexeme, literal, line, column - lexeme.length()));
+        tokens.add(new Token(type, lexeme, literal, startLine, startColumn));
     }
 
     /**

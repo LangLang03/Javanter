@@ -99,7 +99,8 @@ public class Java17SyntaxTest {
                 + "    world\\s!\n"
                 + "    \"\"\";"
                 + "System.out.println(s.replace(\"\\n\", \"|\"));");
-        assertEquals("hello|world !", output);
+        // JLS 15.8.2: content ends with the newline preceding the closing delimiter.
+        assertEquals("hello|world !|", output);
     }
 
     @Test
@@ -280,8 +281,12 @@ public class Java17SyntaxTest {
     }
 
     @Test
-    public void testJava21PatternSwitchIsNotSupportedInJava17() {
-        assertParseFails("class T { int m(Object o) { return switch (o) {"
-                + " case Integer i -> 1; default -> 0; }; } }");
+    public void testJava21PatternSwitchIsSupported() {
+        // Java 21 pattern matching for switch is implemented (see PatternSwitchTest);
+        // this used to be rejected as "Java 17 only".
+        String out = runWithHelpers(
+                "System.out.println(switch ((Object) 7) { case Integer i -> i; default -> 0; });",
+                "");
+        assertEquals("7", out);
     }
 }

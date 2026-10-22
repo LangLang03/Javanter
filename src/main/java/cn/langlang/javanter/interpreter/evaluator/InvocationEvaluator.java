@@ -48,12 +48,39 @@ class InvocationEvaluator {
         if (node.getTarget() != null) {
             target = resolveCallTarget(node.getTarget());
         }
-        
+
         List<Object> args = new ArrayList<>();
         for (Expression arg : node.getArguments()) {
             args.add(expressionEvaluator.apply(arg));
         }
-        
+
+        // Resolution order for a receiver-less call (Java semantics):
+        //   1. methods of the current class and its enclosing classes,
+        //   2. explicitly imported/registered function values,
+        //   3. static imports (Math.max, ...),
+        //   4. the implicit `this` receiver.
+        // Members of the class MUST win: previously the Math static-import fallback ran
+        // first, so a user-defined static `max`/`abs` was silently replaced by Math's.
+        if (target == null && node.getTarget() == null) {
+            ScriptClass currentClass = interpreter.getCurrentEnv().getCurrentClass();
+            while (currentClass != null && target == null) {
+                ScriptMethod method = currentClass.getMethod(node.getMethodName(), args);
+                if (method != null) {
+                    if (method.isStatic()) {
+                        target = currentClass;
+                    } else {
+                        RuntimeObject thisObj = interpreter.getCurrentEnv().getThisObject();
+                        if (thisObj == null) {
+                            throw new RuntimeException("Cannot call instance method '"
+                                    + node.getMethodName() + "' from static context");
+                        }
+                        target = thisObj;
+                    }
+                }
+                currentClass = currentClass.getEnclosingClass();
+            }
+        }
+
         if (target == null) {
             Object var = interpreter.getCurrentEnv().getVariable(node.getMethodName());
             if (var instanceof ScriptClass) {
@@ -64,7 +91,7 @@ class InvocationEvaluator {
                 return ((StaticImportRegistry.StaticMethodHolder) var).invoke(args);
             }
         }
-        
+
         if (target == null && node.getTarget() == null) {
             Object staticImport = interpreter.getStdLib().resolveStaticImport(node.getMethodName());
             if (staticImport instanceof StaticImportRegistry.StaticMethodHolder) {
@@ -75,41 +102,23 @@ class InvocationEvaluator {
         }
 
         if (target == null && node.getTarget() == null) {
-            ScriptClass currentClass = interpreter.getCurrentEnv().getCurrentClass();
-            if (currentClass != null) {
-                ScriptMethod method = currentClass.getMethod(node.getMethodName(), args);
-                if (method != null && method.isStatic()) {
-                    target = currentClass;
-                }
-                
-                if (method == null && currentClass.getEnclosingClass() != null) {
-                    ScriptClass enclosingClass = currentClass.getEnclosingClass();
-                    method = enclosingClass.getMethod(node.getMethodName(), args);
-                    if (method != null && method.isStatic()) {
-                        target = enclosingClass;
-                    }
-                }
-            }
-            
-            if (target == null) {
-                RuntimeObject thisObj = interpreter.getCurrentEnv().getThisObject();
-                if (thisObj != null) {
-                    target = thisObj;
-                }
+            RuntimeObject thisObj = interpreter.getCurrentEnv().getThisObject();
+            if (thisObj != null) {
+                target = thisObj;
             }
         }
-        
+
         if (target == null && node.getTarget() instanceof IdentifierExpression) {
             String varName = ((IdentifierExpression) node.getTarget()).getName();
             target = interpreter.getCurrentEnv().getVariable(varName);
-            
+
             if (target == null) {
                 ScriptClass scriptClass = interpreter.getGlobalEnv().getClass(varName);
                 if (scriptClass != null) {
                     target = scriptClass;
                 }
             }
-            
+
             if (target == null) {
                 Class<?> javaClass = typeRegistry.getClassLiteral(varName);
                 if (javaClass != null) {
@@ -117,14 +126,17 @@ class InvocationEvaluator {
                 }
             }
         }
-        
-        // Explicit constructor invocations are handled by the construction chain;
-        // if one is reached here it must not be dispatched as a normal method call.
+
+        // Explicit constructor invocations are consumed by the construction chain when
+        // they are the first statement. Reaching one here means it appears later, which
+        // Java rejects; silently ignoring it would skip the delegation.
         if (target instanceof SuperObject && "super".equals(node.getMethodName())) {
-            return null;
+            throw new RuntimeException(
+                    "Constructor invocation 'super(...)' must be the first statement of a constructor");
         }
         if (target instanceof RuntimeObject && "this".equals(node.getMethodName())) {
-            return null;
+            throw new RuntimeException(
+                    "Constructor invocation 'this(...)' must be the first statement of a constructor");
         }
 
         // ScriptMethod also implements Callable, but reflection calls on a method
@@ -133,40 +145,40 @@ class InvocationEvaluator {
         if (target instanceof Callable && !(target instanceof ScriptMethod)) {
             return ((Callable) target).call(interpreter, target, args);
         }
-        
+
         if (target instanceof Class) {
             return interpreter.getStdLib().invokeMethod(target, node.getMethodName(), args);
         }
-        
+
         if (target instanceof java.lang.reflect.Method) {
             return interpreter.getStdLib().invokeMethod(target, node.getMethodName(), args);
         }
-        
+
         if (target instanceof java.lang.reflect.Field) {
             return interpreter.getStdLib().invokeMethod(target, node.getMethodName(), args);
         }
-        
+
         if (target instanceof java.lang.reflect.Constructor) {
             return interpreter.getStdLib().invokeMethod(target, node.getMethodName(), args);
         }
-        
+
         if (target instanceof ScriptClass) {
             ScriptClass scriptClass = (ScriptClass) target;
             interpreter.initializeClass(scriptClass);
             ScriptMethod method = scriptClass.getMethod(node.getMethodName(), args);
             if (method != null) {
                 if (!method.isStatic()) {
-                    throw new RuntimeException("Cannot call non-static method '" + node.getMethodName() + 
+                    throw new RuntimeException("Cannot call non-static method '" + node.getMethodName() +
                         "' from class '" + scriptClass.getName() + "'");
                 }
                 AccessController.checkMethodAccess(method, scriptClass, interpreter.getCurrentEnv());
                 return interpreter.invokeMethod(null, method, args);
             }
         }
-        
+
         if (target instanceof RuntimeObject) {
             RuntimeObject obj = (RuntimeObject) target;
-            
+
             if (node.getMethodName().equals("getClass") && args.isEmpty()) {
                 return obj.getScriptClass();
             }
@@ -179,7 +191,7 @@ class InvocationEvaluator {
                     return scriptClass.getSuperClass();
                 }
             }
-            
+
             ScriptMethod method = obj.getScriptClass().getMethod(node.getMethodName(), args);
             if (method == null) {
                 // Inherited interface default methods are not found through the
@@ -197,7 +209,7 @@ class InvocationEvaluator {
                         node.getMethodName(), args);
             }
         }
-        
+
         if (target instanceof InterfaceSuperObject) {
             InterfaceSuperObject iso = (InterfaceSuperObject) target;
             ScriptMethod method = iso.getInterfaceClass().getMethod(node.getMethodName(), args);
@@ -205,7 +217,7 @@ class InvocationEvaluator {
                 return interpreter.invokeMethod(iso.getThisObject(), method, args);
             }
         }
-        
+
         if (target instanceof SuperObject) {
             SuperObject superObj = (SuperObject) target;
             ScriptMethod method = superObj.getSuperClass().getMethod(node.getMethodName(), args);
@@ -213,14 +225,14 @@ class InvocationEvaluator {
                 return interpreter.invokeMethod(superObj.getTarget(), method, args);
             }
         }
-        
+
         if (target instanceof StandardLibrary.StaticMethodHolder) {
             return interpreter.getStdLib().invokeMethod(target, node.getMethodName(), args);
         }
-        
+
         return interpreter.getStdLib().invokeMethod(target, node.getMethodName(), args);
     }
-    
+
     private ScriptMethod findInterfaceDefaultMethod(ScriptClass scriptClass, String name,
                                                     List<Object> args) {
         if (scriptClass == null) {

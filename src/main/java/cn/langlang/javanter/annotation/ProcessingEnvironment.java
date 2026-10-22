@@ -137,11 +137,13 @@ public class ProcessingEnvironment {
         ProcessingContext context = new ProcessingContext(
             ProcessingContext.TYPE, classDecl, null, null, scriptClass, this);
         
-        // Each annotation is processed exactly once; the previous implementation ran
-        // the full loop twice, registering every generated member twice.
-        Set<String> processedAnnotations = new HashSet<>();
+        // Deduplicate by annotation *instance* (identity), not by type name:
+        // repeatable annotations of the same type must all be processed, while a
+        // second pass over the same AST node must not register members twice.
+        Set<Annotation> processedAnnotations =
+            Collections.newSetFromMap(new IdentityHashMap<>());
         for (Annotation ann : classDecl.getAnnotations()) {
-            if (!processedAnnotations.add(ann.getTypeName())) {
+            if (!processedAnnotations.add(ann)) {
                 continue;
             }
             List<AbstractAnnotationProcessor> processors =
@@ -190,17 +192,18 @@ public class ProcessingEnvironment {
         }
     }
     
+    /** Element kinds; values are defined once in {@link ProcessingContext}. */
     public static class Element {
-        public static final int TYPE = 1;
-        public static final int FIELD = 2;
-        public static final int METHOD = 3;
-        public static final int PARAMETER = 4;
-        public static final int CONSTRUCTOR = 5;
-        public static final int LOCAL_VARIABLE = 6;
-        public static final int ANNOTATION_TYPE = 7;
-        public static final int PACKAGE = 8;
-        public static final int TYPE_PARAMETER = 9;
-        public static final int TYPE_USE = 10;
+        public static final int TYPE = ProcessingContext.TYPE;
+        public static final int FIELD = ProcessingContext.FIELD;
+        public static final int METHOD = ProcessingContext.METHOD;
+        public static final int PARAMETER = ProcessingContext.PARAMETER;
+        public static final int CONSTRUCTOR = ProcessingContext.CONSTRUCTOR;
+        public static final int LOCAL_VARIABLE = ProcessingContext.LOCAL_VARIABLE;
+        public static final int ANNOTATION_TYPE = ProcessingContext.ANNOTATION_TYPE;
+        public static final int PACKAGE = ProcessingContext.PACKAGE;
+        public static final int TYPE_PARAMETER = ProcessingContext.TYPE_PARAMETER;
+        public static final int TYPE_USE = ProcessingContext.TYPE_USE;
         
         private final int kind;
         private final Object element;

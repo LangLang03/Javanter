@@ -78,8 +78,11 @@ final class StringLiteralScanner {
         StringBuilder value = new StringBuilder();
         while (lexer.peek() != '"' && !lexer.isAtEnd()) {
             if (lexer.peek() == '\n') {
+                lexer.advance();
                 lexer.line++;
                 lexer.column = 1;
+                value.append('\n');
+                continue;
             }
             if (lexer.peek() == '\\') {
                 lexer.advance();
@@ -116,10 +119,15 @@ final class StringLiteralScanner {
             char c = lexer.peek();
             
             if (c == '"' && lexer.peekNext() == '"' && peekNextNext() == '"') {
+                // The closing delimiter line participates in the indentation
+                // computation and is part of the content up to its indentation
+                // (JLS 15.8.2), so it must not be dropped.
                 String lineContent = currentLine.toString();
-                if (!lineContent.trim().isEmpty()) {
-                    lines.add(lineContent);
+                int closingIndent = calculateIndent(lineContent);
+                if (closingIndent < minIndent) {
+                    minIndent = closingIndent;
                 }
+                lines.add(lineContent);
                 break;
             }
             
@@ -167,12 +175,19 @@ final class StringLiteralScanner {
             lexer.advance();
         }
         
+        if (minIndent == Integer.MAX_VALUE) {
+            minIndent = 0;
+        }
         StringBuilder result = new StringBuilder();
         for (int i = 0; i < lines.size(); i++) {
-            String lineContent = lines.get(i);
-            if (!lineContent.trim().isEmpty()) {
-                result.append(stripIndent(lineContent, minIndent));
+            String lineContent = stripIndent(lines.get(i), minIndent);
+            // Incidental trailing white space is removed from every line.
+            int end = lineContent.length();
+            while (end > 0 && (lineContent.charAt(end - 1) == ' '
+                    || lineContent.charAt(end - 1) == '\t')) {
+                end--;
             }
+            result.append(lineContent, 0, end);
             if (i < lines.size() - 1) {
                 result.append('\n');
             }

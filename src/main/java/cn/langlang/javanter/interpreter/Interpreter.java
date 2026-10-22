@@ -3,7 +3,6 @@ package cn.langlang.javanter.interpreter;
 import cn.langlang.javanter.runtime.ExecutionContext;
 import cn.langlang.javanter.runtime.ExecutionEngine;
 import cn.langlang.javanter.runtime.TypeConverter;
-import cn.langlang.javanter.ast.base.ASTNode;
 import cn.langlang.javanter.ast.base.AbstractASTVisitor;
 import cn.langlang.javanter.ast.base.ASTVisitor;
 import cn.langlang.javanter.ast.declaration.*;
@@ -15,12 +14,8 @@ import cn.langlang.javanter.runtime.exception.*;
 import cn.langlang.javanter.interpreter.evaluator.ExpressionEvaluator;
 import cn.langlang.javanter.interpreter.executor.DeclarationExecutor;
 import cn.langlang.javanter.interpreter.executor.StatementExecutor;
-import cn.langlang.javanter.lexer.TokenType;
-import cn.langlang.javanter.ast.misc.Modifier;
-import cn.langlang.javanter.runtime.TypeConstants;
 import cn.langlang.javanter.runtime.environment.Environment;
 import cn.langlang.javanter.runtime.model.*;
-import cn.langlang.javanter.runtime.nativesupport.NativeMethod;
 import cn.langlang.javanter.runtime.nativesupport.StandardLibrary;
 import java.util.*;
 import java.util.function.*;
@@ -63,7 +58,7 @@ import java.util.logging.Logger;
  */
 public class Interpreter extends AbstractASTVisitor<Object> implements ExecutionEngine {
     private static final Logger LOGGER = Logger.getLogger(Interpreter.class.getName());
-    
+
     private final Environment globalEnv;
     private final ThreadLocal<Environment> currentEnvHolder;
     private final Map<String, ScriptClass> loadedClasses;
@@ -72,7 +67,17 @@ public class Interpreter extends AbstractASTVisitor<Object> implements Execution
     private final ThreadLocal<List<InterpreterStackTraceElement>> callStack;
     private String currentFileName;
     private String currentPackage = "";
-    
+    /** First declared class that has a main method (used as the entry point). */
+    private String detectedMainClass;
+    /** Locals of the synthesized Script.main wrapper, for executeScript(). */
+    private final ThreadLocal<Map<String, Object>> lastScriptVariables = new ThreadLocal<>();
+    /**
+     * Qualified-name prefix used while a nested type is being registered. Nested
+     * types are registered under {@code Outer.Inner}, never under their bare simple
+     * name, matching Java's scoping rules.
+     */
+    private String nestedRegistrationPrefix;
+
     private final DeclarationExecutor declarationExecutor;
     private final StatementExecutor statementExecutor;
     private final ExpressionEvaluator expressionEvaluator;
@@ -97,39 +102,39 @@ public class Interpreter extends AbstractASTVisitor<Object> implements Execution
         this.annotationProcessors = new ArrayList<>();
         this.callStack = new ThreadLocal<>();
         this.currentFileName = null;
-        
+
         this.declarationExecutor = new DeclarationExecutor(this);
         this.statementExecutor = new StatementExecutor(this);
         this.expressionEvaluator = new ExpressionEvaluator(this);
         this.classInitializer = new ClassInitializer(this);
-        
+
         initializeBuiltInClasses();
     }
-    
+
     public DeclarationExecutor getDeclarationExecutor() { return declarationExecutor; }
     public StatementExecutor getStatementExecutor() { return statementExecutor; }
     public ExpressionEvaluator getExpressionEvaluator() { return expressionEvaluator; }
-    
+
     @Override
     public Environment getCurrentEnv() {
         Environment env = currentEnvHolder.get();
         return env != null ? env : globalEnv;
     }
-    
+
     @Override
     public void setCurrentEnv(Environment env) {
         currentEnvHolder.set(env);
     }
-    
+
     @Override
     public Environment getGlobalEnv() {
         return globalEnv;
     }
-    
+
     public void setCurrentFileName(String fileName) {
         this.currentFileName = fileName;
     }
-    
+
     public String getCurrentFileName() {
         return currentFileName;
     }
@@ -139,16 +144,42 @@ public class Interpreter extends AbstractASTVisitor<Object> implements Execution
     }
 
     /**
-     * Qualifies a simple class name with the package currently being interpreted.
+     * Qualifies a simple class name with the package currently being interpreted, or
+     * with the enclosing type while a nested type is being registered.
      * Script classes without a package declaration keep their simple name.
      */
     public String qualifyClassName(String simpleName) {
+        if (nestedRegistrationPrefix != null) {
+            return nestedRegistrationPrefix + "." + simpleName;
+        }
         if (currentPackage == null || currentPackage.isEmpty()) {
             return simpleName;
         }
         return currentPackage + "." + simpleName;
     }
-    
+
+    /**
+     * Starts registering a nested type: while active, {@link #qualifyClassName}
+     * resolves names against the enclosing type and declarations must not expose
+     * their bare simple name in the global scope.
+     *
+     * @return the previous prefix, to be passed back to {@link #endNestedRegistration}
+     */
+    public String beginNestedRegistration(String enclosingQualifiedName) {
+        String previous = nestedRegistrationPrefix;
+        nestedRegistrationPrefix = enclosingQualifiedName;
+        return previous;
+    }
+
+    public void endNestedRegistration(String previousPrefix) {
+        nestedRegistrationPrefix = previousPrefix;
+    }
+
+    /** True while declarations are being registered as nested types. */
+    public boolean isNestedRegistration() {
+        return nestedRegistrationPrefix != null;
+    }
+
     public void pushCallStack(String className, String methodName, int lineNumber) {
         List<InterpreterStackTraceElement> stack = callStack.get();
         if (stack == null) {
@@ -157,19 +188,19 @@ public class Interpreter extends AbstractASTVisitor<Object> implements Execution
         }
         stack.add(new InterpreterStackTraceElement(className, methodName, currentFileName, lineNumber));
     }
-    
+
     public void popCallStack() {
         List<InterpreterStackTraceElement> stack = callStack.get();
         if (stack != null && !stack.isEmpty()) {
             stack.remove(stack.size() - 1);
         }
     }
-    
+
     public List<InterpreterStackTraceElement> getCallStack() {
         List<InterpreterStackTraceElement> stack = callStack.get();
         return stack != null ? new ArrayList<>(stack) : new ArrayList<>();
     }
-    
+
     @Override
     public InterpreterException createException(String message) {
         InterpreterException ex = new InterpreterException(message);
@@ -181,7 +212,7 @@ public class Interpreter extends AbstractASTVisitor<Object> implements Execution
         }
         return ex;
     }
-    
+
     @Override
     public InterpreterException createException(String message, Throwable cause) {
         InterpreterException ex = new InterpreterException(message, cause);
@@ -191,35 +222,35 @@ public class Interpreter extends AbstractASTVisitor<Object> implements Execution
         }
         return ex;
     }
-    
+
     public void addAnnotationProcessor(cn.langlang.javanter.annotation.AnnotationProcessor processor) {
         annotationProcessors.add(processor);
     }
-    
+
     public List<cn.langlang.javanter.annotation.AnnotationProcessor> getAnnotationProcessors() {
         return annotationProcessors;
     }
-    
+
     public Environment getGlobalEnvironment() {
         return globalEnv;
     }
-    
+
     public Map<String, ScriptClass> getLoadedClasses() {
         return loadedClasses;
     }
-    
+
     public StandardLibrary getStdLib() {
         return stdLib;
     }
-    
+
     private void initializeBuiltInClasses() {
         stdLib.initializeStandardClasses(globalEnv);
     }
-    
+
     public Object interpret(CompilationUnit unit) {
         return visitCompilationUnit(unit);
     }
-    
+
     public void interpretDeclarations(CompilationUnit unit) {
         if (unit.getPackageDeclaration() != null) {
             visitPackageDeclaration(unit.getPackageDeclaration());
@@ -228,19 +259,34 @@ public class Interpreter extends AbstractASTVisitor<Object> implements Execution
             visitImportDeclaration(imp);
         }
 
+        detectedMainClass = null;
         for (TypeDeclaration type : unit.getTypeDeclarations()) {
             type.accept(declarationExecutor);
         }
+        detectedMainClass = classInitializer.detectMainClass(unit);
     }
-    
+
+    public String getDetectedMainClass() {
+        return detectedMainClass;
+    }
+
+    /** Locals captured from the last synthesized Script.main execution. */
+    public Map<String, Object> takeScriptVariables() {
+        Map<String, Object> variables = lastScriptVariables.get();
+        lastScriptVariables.remove();
+        return variables != null ? variables : Collections.emptyMap();
+    }
+
     public Object invokeStaticMethod(ScriptClass scriptClass, String methodName, List<Object> args) {
+        // Java initializes a class before its first active use (static method call).
+        initializeClass(scriptClass);
         ScriptMethod method = scriptClass.getMethod(methodName, args);
         if (method != null) {
             return invokeMethod(null, method, args);
         }
         throw new RuntimeException("Static method not found: " + methodName);
     }
-    
+
     @Override
     public Object visitCompilationUnit(CompilationUnit node) {
         if (node.getPackageDeclaration() != null) {
@@ -250,11 +296,11 @@ public class Interpreter extends AbstractASTVisitor<Object> implements Execution
         for (ImportDeclaration imp : node.getImports()) {
             visitImportDeclaration(imp);
         }
-        
+
         for (TypeDeclaration type : node.getTypeDeclarations()) {
             type.accept(declarationExecutor);
         }
-        
+
         ScriptClass mainClass = null;
         for (TypeDeclaration type : node.getTypeDeclarations()) {
             if (type instanceof ClassDeclaration) {
@@ -266,16 +312,16 @@ public class Interpreter extends AbstractASTVisitor<Object> implements Execution
                 }
             }
         }
-        
+
         if (mainClass != null) {
             initializeClass(mainClass);
-            
+
             ScriptMethod mainMethod = findMainMethod(mainClass.getName());
             if (mainMethod != null) {
                 return invokeMethod(null, mainMethod, Arrays.asList(new Object[0]));
             }
         }
-        
+
         return null;
     }
 
@@ -304,6 +350,13 @@ public class Interpreter extends AbstractASTVisitor<Object> implements Execution
     public Object instantiate(ScriptClass scriptClass, List<Object> args) {
         return expressionEvaluator.instantiateObject(scriptClass,
                 args != null ? args : Collections.emptyList());
+    }
+
+    @Override
+    public Object invokeMethodReference(
+            cn.langlang.javanter.ast.expression.MethodReferenceExpression methodRef,
+            List<Object> args) {
+        return stdLib.invokeMethodReference(methodRef, args);
     }
 
     /**
@@ -335,17 +388,34 @@ public class Interpreter extends AbstractASTVisitor<Object> implements Execution
         if (method.isVarArgs() && !params.isEmpty()) {
             int fixedCount = params.size() - 1;
             for (int i = 0; i < fixedCount && i < args.size(); i++) {
-                getCurrentEnv().defineVariable(params.get(i).getName(), args.get(i));
+                bindParameter(params.get(i), args.get(i));
             }
             String varArgsName = params.get(fixedCount).getName();
             getCurrentEnv().defineVariable(varArgsName,
-                    packVarArgs(params.get(fixedCount).getType(), args, fixedCount));
+                    TypeConverter.packVarArgs(params.get(fixedCount).getType(), args, fixedCount));
         } else {
             for (int i = 0; i < args.size(); i++) {
-                String paramName = i < params.size() ? params.get(i).getName() : "arg" + i;
-                getCurrentEnv().defineVariable(paramName, args.get(i));
+                if (i < params.size()) {
+                    bindParameter(params.get(i), args.get(i));
+                } else {
+                    String paramName = !params.isEmpty()
+                            ? params.get(params.size() - 1).getName() + "_" + (i - params.size() + 1)
+                            : "arg" + i;
+                    getCurrentEnv().defineVariable(paramName, args.get(i));
+                }
             }
         }
+    }
+
+    /**
+     * Binds one declared parameter, widening/boxing the argument to the declared
+     * type and remembering that type so later assignments keep the same width.
+     */
+    private void bindParameter(ParameterDeclaration parameter, Object argument) {
+        Type parameterType = parameter.getType();
+        getCurrentEnv().defineVariable(parameter.getName(),
+                ValueConversions.coerce(argument, parameterType),
+                parameterType != null ? parameterType.getName() : null);
     }
 
     /**
@@ -389,13 +459,13 @@ public class Interpreter extends AbstractASTVisitor<Object> implements Execution
         this.currentPackage = node.getName() != null ? node.getName() : "";
         return null;
     }
-    
+
     @Override
     public Object visitImportDeclaration(ImportDeclaration node) {
         String importName = node.getName();
         boolean isStatic = node.isStatic();
         boolean isAsterisk = node.isAsterisk();
-        
+
         if (isStatic && !isAsterisk) {
             int lastDot = importName.lastIndexOf('.');
             if (lastDot > 0) {
@@ -406,7 +476,7 @@ public class Interpreter extends AbstractASTVisitor<Object> implements Execution
                 }
             }
         } else if (isStatic && isAsterisk) {
-            String[] mathFunctions = {"sqrt", "pow", "abs", "max", "min", "sin", "cos", "tan", 
+            String[] mathFunctions = {"sqrt", "pow", "abs", "max", "min", "sin", "cos", "tan",
                                       "log", "exp", "floor", "ceil", "round", "random"};
             for (String func : mathFunctions) {
                 Object staticMember = stdLib.resolveStaticImport(func);
@@ -421,10 +491,10 @@ public class Interpreter extends AbstractASTVisitor<Object> implements Execution
             if (lastDot > 0) {
                 String simpleName = importName.substring(lastDot + 1);
                 try {
-                    Class<?> clazz = Class.forName(importName);
+                    Class<?> clazz = cn.langlang.javanter.runtime.ClassLoading.loadClass(importName);
                     if (getCurrentEnv().hasVariable(simpleName)) {
                         Object existing = getCurrentEnv().getVariable(simpleName);
-                        if (existing != clazz && !(existing instanceof StandardLibrary.SystemHolder) && 
+                        if (existing != clazz && !(existing instanceof StandardLibrary.SystemHolder) &&
                             !(existing instanceof Map) && !isCompatibleImport(existing, clazz)) {
                             throw new RuntimeException("Import conflict: '" + simpleName + "' is already defined");
                         }
@@ -437,7 +507,7 @@ public class Interpreter extends AbstractASTVisitor<Object> implements Execution
         } else if (!isStatic && isAsterisk) {
             registerPackageClasses(importName);
         }
-        
+
         return null;
     }
 
@@ -463,17 +533,17 @@ public class Interpreter extends AbstractASTVisitor<Object> implements Execution
      * @param packageName The package name (may end with ".*" for wildcard)
      */
     private void registerPackageClasses(String packageName) {
-        String normalizedName = packageName.endsWith(".*") ? 
+        String normalizedName = packageName.endsWith(".*") ?
             packageName.substring(0, packageName.length() - 2) : packageName;
 
         // Class discovery lives in ClassPathScanner; registration stays here because
         // it binds the discovered classes to the interpreter environment.
         Set<String> classNames = ClassPathScanner.findClasses(normalizedName);
-        
+
         for (String className : classNames) {
             try {
                 String fullName = normalizedName + "." + className;
-                Class<?> clazz = Class.forName(fullName);
+                Class<?> clazz = cn.langlang.javanter.runtime.ClassLoading.loadClass(fullName);
                 getCurrentEnv().defineVariable(className, clazz);
             } catch (ClassNotFoundException e) {
                 LOGGER.log(Level.FINE, "Class not found during package registration: " + normalizedName + "." + className, e);
@@ -484,7 +554,7 @@ public class Interpreter extends AbstractASTVisitor<Object> implements Execution
             }
         }
     }
-    
+
     private boolean isCompatibleImport(Object existing, Class<?> newClass) {
         if (existing instanceof Class) {
             return existing.equals(newClass);
@@ -494,31 +564,57 @@ public class Interpreter extends AbstractASTVisitor<Object> implements Execution
         }
         return false;
     }
-    
+
+    /** Resolves a host class by name for type positions (imports, FQCN, JDK). */
+    public Class<?> resolveHostClass(String name) {
+        return cn.langlang.javanter.runtime.ClassLoading.resolveHostClass(name, getCurrentEnv());
+    }
+
     @Override
     public ScriptClass resolveClass(Type type) {
         String name = type.getName();
-        
+
         if (name == null) {
             return null;
         }
-        
+
         if (name.equals("int") || name.equals("long") || name.equals("short") ||
             name.equals("byte") || name.equals("char") || name.equals("boolean") ||
             name.equals("float") || name.equals("double") || name.equals("void")) {
             return null;
         }
-        
+
         ScriptClass scriptClass = globalEnv.getClass(name);
         if (scriptClass == null) {
             scriptClass = stdLib.getStandardClass(name);
         }
-        
-        if (scriptClass == null && getCurrentEnv().getCurrentClass() != null) {
-            String currentClassName = getCurrentEnv().getCurrentClass().getName();
-            scriptClass = globalEnv.getClass(currentClassName + "." + name);
+
+        // Nested types: `Inner` and `Outer.Inner` resolve from the current class and
+        // its enclosing chain (Java scoping). `getQualifiedName()` is used so that
+        // nested types of nested types work too. During declaration registration the
+        // environment has no current class yet, so the registration prefix is used as
+        // the enclosing scope (e.g. an `extends`/`implements` clause naming a sibling
+        // nested type).
+        if (scriptClass == null) {
+            ScriptClass current = getCurrentEnv().getCurrentClass();
+            while (current != null && scriptClass == null) {
+                ScriptClass nested = current.getNestedType(name);
+                if (nested == null) {
+                    nested = globalEnv.getClass(current.getQualifiedName() + "." + name);
+                }
+                scriptClass = nested;
+                current = current.getEnclosingClass();
+            }
         }
-        
+        if (scriptClass == null && nestedRegistrationPrefix != null) {
+            String scope = nestedRegistrationPrefix;
+            while (scope != null && scriptClass == null) {
+                scriptClass = globalEnv.getClass(scope + "." + name);
+                int lastDot = scope.lastIndexOf('.');
+                scope = lastDot > 0 ? scope.substring(0, lastDot) : null;
+            }
+        }
+
         return scriptClass;
     }
 
@@ -584,16 +680,16 @@ public class Interpreter extends AbstractASTVisitor<Object> implements Execution
         String className = method.getDeclaringClass() != null ? method.getDeclaringClass().getName() : "Unknown";
         int lineNumber = method.getBody() != null ? method.getBody().getLine() : 0;
         pushCallStack(className, method.getName(), lineNumber);
-        
+
         Environment previous = getCurrentEnv();
         // A method body must not see the caller's local variables (Java scoping).
         // Captured variables for closures are copied explicitly below.
         setCurrentEnv(new Environment(globalEnv));
-        
+
         try {
             if (target != null) {
                 getCurrentEnv().setThisObject((RuntimeObject) target);
-                
+
                 if (((RuntimeObject) target).hasCapturedVariable("this") || ((RuntimeObject) target).getCapturedVariables().size() > 0) {
                     for (Map.Entry<String, Object> entry : ((RuntimeObject) target).getCapturedVariables().entrySet()) {
                         getCurrentEnv().defineVariable(entry.getKey(), entry.getValue());
@@ -601,34 +697,21 @@ public class Interpreter extends AbstractASTVisitor<Object> implements Execution
                 }
             }
             getCurrentEnv().setCurrentClass(method.getDeclaringClass());
-            
-            List<ParameterDeclaration> params = method.getParameters();
-            if (method.isVarArgs() && !params.isEmpty()) {
-                int fixedCount = params.size() - 1;
-                for (int i = 0; i < fixedCount && i < effectiveArgs.size(); i++) {
-                    getCurrentEnv().defineVariable(params.get(i).getName(), effectiveArgs.get(i));
-                }
-                String varArgsName = params.get(fixedCount).getName();
-                getCurrentEnv().defineVariable(varArgsName,
-                        packVarArgs(params.get(fixedCount).getType(), effectiveArgs, fixedCount));
-            } else {
-                for (int i = 0; i < effectiveArgs.size(); i++) {
-                    String paramName;
-                    if (i < params.size()) {
-                        paramName = params.get(i).getName();
-                    } else if (!params.isEmpty()) {
-                        paramName = params.get(params.size() - 1).getName() + "_" + (i - params.size() + 1);
-                    } else {
-                        paramName = "arg" + i;
-                    }
-                    getCurrentEnv().defineVariable(paramName, effectiveArgs.get(i));
-                }
-            }
-            
+
+            bindParameters(method, effectiveArgs);
+
             if (method.getBody() != null) {
                 method.getBody().accept(statementExecutor);
             }
-            
+
+            // executeScript() needs the variables declared by a synthesized script
+            // wrapper; they live in this method scope and would be lost on return.
+            if (method.isStatic() && "main".equals(method.getName())
+                    && method.getDeclaringClass() != null
+                    && "Script".equals(method.getDeclaringClass().getName())) {
+                lastScriptVariables.set(new LinkedHashMap<>(getCurrentEnv().getLocalVariables()));
+            }
+
             return null;
         } catch (ReturnException e) {
             return e.getValue();
@@ -641,22 +724,44 @@ public class Interpreter extends AbstractASTVisitor<Object> implements Execution
             popCallStack();
         }
     }
-    
+
+    /**
+     * Executes the body of a synthesized {@code Script.main} wrapper and captures the
+     * variables it declares (they live in a temporary scope and would otherwise be
+     * lost when the method returns).
+     */
+    public void executeScriptMain(ScriptClass scriptClass, ScriptMethod main) {
+        Environment previous = getCurrentEnv();
+        Environment scope = new Environment(globalEnv);
+        setCurrentEnv(scope);
+        scope.setCurrentClass(scriptClass);
+        try {
+            for (Statement statement : main.getBody().getStatements()) {
+                statement.accept(statementExecutor);
+            }
+        } catch (ReturnException e) {
+            // `return;` in a script snippet: nothing to return.
+        } finally {
+            lastScriptVariables.set(new LinkedHashMap<>(scope.getLocalVariables()));
+            setCurrentEnv(previous);
+        }
+    }
+
     @Override
     public Object evaluateExpression(Expression expr) {
         return expr.accept(expressionEvaluator);
     }
-    
+
     @Override
     public Object executeStatement(Statement stmt) {
         return stmt.accept(statementExecutor);
     }
-    
+
     public ScriptMethod findConstructor(ScriptClass scriptClass, List<Object> args) {
         List<Object> effectiveArgs = args != null ? args : Collections.emptyList();
         ScriptMethod bestMatch = null;
         int bestScore = -1;
-        
+
         for (ScriptMethod constructor : scriptClass.getConstructors()) {
             // Use the same argument/parameter matching as method resolution so that
             // overloaded constructors such as Foo(int) / Foo(String) are distinguished.
@@ -666,99 +771,19 @@ public class Interpreter extends AbstractASTVisitor<Object> implements Execution
                 bestMatch = constructor;
             }
         }
-        
+
         return bestMatch;
     }
-    
-    /**
-     * Packs the trailing arguments of a varargs call into an array matching the
-     * declared varargs parameter (Java semantics). Without this the parameter was
-     * bound to the first argument only, so {@code int... nums} received an Integer
-     * instead of an {@code int[]} and {@code nums.length}/{@code for-each} failed.
-     */
-    private Object packVarArgs(cn.langlang.javanter.ast.type.Type varArgsType,
-                               List<Object> args, int fromIndex) {
-        int count = Math.max(0, args.size() - fromIndex);
-        String typeName = varArgsType != null && varArgsType.getName() != null
-                ? varArgsType.getName() : "Object";
-        int dimensions = varArgsType != null ? varArgsType.getArrayDimensions() : 0;
 
-        // An explicit array may be passed directly (foo(new int[]{1, 2})).
-        if (count == 1) {
-            Object single = args.get(fromIndex);
-            if (single != null && single.getClass().isArray()) {
-                return single;
-            }
-        }
-
-        Object[] boxed = new Object[count];
-        for (int i = 0; i < count; i++) {
-            boxed[i] = args.get(fromIndex + i);
-        }
-
-        if (dimensions > 0) {
-            // Varargs of array type (e.g. int[]...) - keep the nested Object[] form.
-            return boxed;
-        }
-
-        Class<?> primitiveType = TypeConstants.getPrimitiveClass(typeName);
-        if (primitiveType != null && primitiveType != void.class) {
-            Object emptyArray = java.lang.reflect.Array.newInstance(primitiveType, 0);
-            return cn.langlang.javanter.runtime.TypeConverter.convertToArray(boxed, emptyArray.getClass());
-        }
-        return boxed;
+    public void initializeInstanceMembers(ScriptClass scriptClass, RuntimeObject instance) {
+        classInitializer.initializeInstanceMembers(scriptClass, instance);
     }
 
-    public void initializeFields(ScriptClass scriptClass, RuntimeObject instance) {
-        if (scriptClass.getSuperClass() != null) {
-            initializeFields(scriptClass.getSuperClass(), instance);
-        }
-        initializeDeclaredFields(scriptClass, instance);
+    public void initializeInstanceMembersIncludingSupers(ScriptClass scriptClass,
+                                                         RuntimeObject instance) {
+        classInitializer.initializeInstanceMembersIncludingSupers(scriptClass, instance);
     }
 
-    /**
-     * Initializes only the instance fields declared directly by {@code scriptClass}
-     * (does not recurse into superclasses). Used by the object construction path,
-     * where the hierarchy is walked explicitly.
-     */
-    public void initializeDeclaredFields(ScriptClass scriptClass, RuntimeObject instance) {
-        for (ScriptField field : scriptClass.getFields().values()) {
-            if (!field.isStatic()) {
-                Object value = null;
-                if (field.getInitializer() != null) {
-                    value = field.getInitializer().accept(expressionEvaluator);
-                    value = classInitializer.convertArrayInitializer(field.getType(), value);
-                }
-                instance.setField(field.getName(), value);
-            }
-        }
-    }
-    
-    public void runInstanceInitializers(ScriptClass scriptClass, RuntimeObject instance) {
-        if (scriptClass.getSuperClass() != null) {
-            runInstanceInitializers(scriptClass.getSuperClass(), instance);
-        }
-        runDeclaredInstanceInitializers(scriptClass, instance);
-    }
-
-    /**
-     * Runs only the instance initializer blocks declared directly by
-     * {@code scriptClass} (does not recurse into superclasses).
-     */
-    public void runDeclaredInstanceInitializers(ScriptClass scriptClass, RuntimeObject instance) {
-        Environment previous = getCurrentEnv();
-        setCurrentEnv(getCurrentEnv().push());
-        getCurrentEnv().setThisObject(instance);
-        getCurrentEnv().setCurrentClass(scriptClass);
-        
-        try {
-            for (InitializerBlock init : scriptClass.getInstanceInitializers()) {
-                init.accept(statementExecutor);
-            }
-        } finally {
-            setCurrentEnv(previous);
-        }
-    }
     public boolean toBoolean(Object value) { return ValueConversions.toBoolean(value); }
     public int toInt(Object value) { return ValueConversions.toInt(value); }
     public long toLong(Object value) { return ValueConversions.toLong(value); }

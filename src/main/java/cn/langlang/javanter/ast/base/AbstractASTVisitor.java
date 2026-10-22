@@ -17,6 +17,12 @@ public abstract class AbstractASTVisitor<R> implements ASTVisitor<R> {
     @Override public R visitFieldDeclaration(FieldDeclaration node) { return null; }
     @Override public R visitMethodDeclaration(MethodDeclaration node) { return null; }
     @Override public R visitConstructorDeclaration(ConstructorDeclaration node) { return null; }
+    /**
+     * Execution visitors that can receive an initializer block (StatementExecutor /
+     * DeclarationExecutor / StaticAnalyzer) must override this; the no-op default here
+     * once made every static/instance block silently skip, and
+     * {@code DefectFixRegressionTest} guards the override.
+     */
     @Override public R visitInitializerBlock(InitializerBlock node) { return null; }
     @Override public R visitParameterDeclaration(ParameterDeclaration node) { return null; }
     @Override public R visitLocalVariableDeclaration(LocalVariableDeclaration node) { return null; }
@@ -28,6 +34,7 @@ public abstract class AbstractASTVisitor<R> implements ASTVisitor<R> {
     @Override public R visitForEachStatement(ForEachStatement node) { return null; }
     @Override public R visitSwitchStatement(SwitchStatement node) { return null; }
     @Override public R visitCaseLabel(CaseLabel node) { return null; }
+    @Override public R visitPattern(Pattern node) { return null; }
     @Override public R visitReturnStatement(ReturnStatement node) { return null; }
     @Override public R visitThrowStatement(ThrowStatement node) { return null; }
     @Override public R visitTryStatement(TryStatement node) { return null; }

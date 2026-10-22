@@ -35,12 +35,12 @@ final class AnonymousClassFactory {
                                 Function<Expression, Object> expressionEvaluator) {
         Type baseType = node.getType();
         List<ASTNode> anonymousClassBody = node.getAnonymousClassBody();
-        
+
         ScriptClass baseClass = interpreter.resolveClass(baseType);
         ScriptClass superClass = null;
         Class<?> hostSuperClass = null;
         List<ScriptClass> interfaces = new ArrayList<>();
-        
+
         if (baseClass != null) {
             if (baseClass.getAstNode() instanceof InterfaceDeclaration) {
                 interfaces.add(baseClass);
@@ -74,18 +74,18 @@ final class AnonymousClassFactory {
                 }
             }
         }
-        
+
         String anonymousClassName = "AnonymousClass_" + System.nanoTime();
         ScriptClass anonymousClass = new ScriptClass(
-            anonymousClassName, anonymousClassName, 0, 
+            anonymousClassName, anonymousClassName, 0,
             superClass, interfaces, null
         );
-        
+
         ScriptClass enclosingClass = interpreter.getCurrentEnv().getCurrentClass();
         if (enclosingClass != null) {
             anonymousClass.setEnclosingClass(enclosingClass);
         }
-        
+
         for (ASTNode member : anonymousClassBody) {
             if (member instanceof FieldDeclaration) {
                 FieldDeclaration field = (FieldDeclaration) member;
@@ -121,12 +121,14 @@ final class AnonymousClassFactory {
                 }
             }
         }
-        
+
+        anonymousClass.setInstanceMemberOrder(anonymousClassBody);
+
         interpreter.getGlobalEnv().defineClass(anonymousClassName, anonymousClass);
         interpreter.getLoadedClasses().put(anonymousClassName, anonymousClass);
-        
+
         RuntimeObject instance = new RuntimeObject(anonymousClass);
-        
+
         Set<String> localVariables = new HashSet<>();
         for (ASTNode member : anonymousClassBody) {
             if (member instanceof MethodDeclaration) {
@@ -141,28 +143,28 @@ final class AnonymousClassFactory {
                 }
             }
         }
-        
+
         Set<String> usedVariables = new HashSet<>();
         for (ASTNode member : anonymousClassBody) {
             collectUsedVariables(member, usedVariables);
         }
-        
+
         for (String varName : usedVariables) {
             if (!localVariables.contains(varName) && interpreter.getCurrentEnv().hasVariable(varName)) {
                 Object value = interpreter.getCurrentEnv().getVariable(varName);
                 instance.setCapturedVariable(varName, value);
             }
         }
-        
-        interpreter.initializeFields(anonymousClass, instance);
-        
-        interpreter.runInstanceInitializers(anonymousClass, instance);
-        
+
+        // Source-ordered field/block initialization with `this` bound (a field
+        // initializer may call instance methods, and blocks must interleave fields).
+        interpreter.initializeInstanceMembersIncludingSupers(anonymousClass, instance);
+
         List<Object> args = new ArrayList<>();
         for (Expression arg : node.getArguments()) {
             args.add(expressionEvaluator.apply(arg));
         }
-        
+
         ScriptMethod constructor = interpreter.findConstructor(anonymousClass, args);
         if (constructor != null) {
             interpreter.invokeMethod(instance, constructor, args);
@@ -180,7 +182,7 @@ final class AnonymousClassFactory {
                 instance.setHostObject(hostObject);
             }
         }
-        
+
         return instance;
     }
 
@@ -212,7 +214,7 @@ final class AnonymousClassFactory {
             return thread;
         }
         Constructor<?> hostConstructor =
-                cn.langlang.javanter.runtime.nativesupport.ReflectionInvoker
+                cn.langlang.javanter.runtime.nativesupport.ReflectionMatcher
                         .findBestConstructor(hostClass, args);
         if (hostConstructor != null) {
             return cn.langlang.javanter.runtime.nativesupport.ReflectionInvoker
@@ -220,10 +222,10 @@ final class AnonymousClassFactory {
         }
         return null;
     }
-    
+
     private static void collectUsedVariables(ASTNode node, Set<String> variables) {
         if (node == null) return;
-        
+
         if (node instanceof IdentifierExpression) {
             IdentifierExpression id = (IdentifierExpression) node;
             variables.add(id.getName());
@@ -341,13 +343,13 @@ final class AnonymousClassFactory {
             collectUsedVariables(sync.getBody(), variables);
         }
     }
-    
+
     private static ScriptClass createRunnableInterface() {
         ScriptClass runnableInterface = new ScriptClass(
             "Runnable", "java.lang.Runnable", cn.langlang.javanter.ast.misc.Modifier.ABSTRACT | cn.langlang.javanter.ast.misc.Modifier.INTERFACE,
             null, new ArrayList<>(), null
         );
-        
+
         List<ParameterDeclaration> params = new ArrayList<>();
         Type voidType = new Type(null, "void", new ArrayList<>(), 0, new ArrayList<>());
         ScriptMethod runMethod = new ScriptMethod(
@@ -355,27 +357,27 @@ final class AnonymousClassFactory {
             params, false, null, runnableInterface, false, false, new ArrayList<>()
         );
         runnableInterface.addMethod(runMethod);
-        
+
         return runnableInterface;
     }
-    
+
     private static ScriptClass createInterfaceFromClass(Class<?> clazz) {
         ScriptClass iface = new ScriptClass(
             clazz.getSimpleName(), clazz.getName(), cn.langlang.javanter.ast.misc.Modifier.INTERFACE,
             null, new ArrayList<>(), null
         );
-        
+
         for (java.lang.reflect.Method method : clazz.getMethods()) {
             if (method.isDefault() || method.isSynthetic()) continue;
-            
+
             List<ParameterDeclaration> params = new ArrayList<>();
             java.lang.reflect.Parameter[] reflectParams = method.getParameters();
             for (java.lang.reflect.Parameter param : reflectParams) {
                 cn.langlang.javanter.ast.type.Type paramType = createTypeFromJavaType(param.getType());
-                params.add(new ParameterDeclaration(null, 0, paramType, param.getName(), 
+                params.add(new ParameterDeclaration(null, 0, paramType, param.getName(),
                     false, new ArrayList<>()));
             }
-            
+
             cn.langlang.javanter.ast.type.Type returnType = createTypeFromJavaType(method.getReturnType());
             ScriptMethod scriptMethod = new ScriptMethod(
                 method.getName(), cn.langlang.javanter.ast.misc.Modifier.PUBLIC | cn.langlang.javanter.ast.misc.Modifier.ABSTRACT, returnType,
@@ -383,10 +385,10 @@ final class AnonymousClassFactory {
             );
             iface.addMethod(scriptMethod);
         }
-        
+
         return iface;
     }
-    
+
     private static ScriptClass createClassFromJavaClass(Class<?> clazz) {
         ScriptClass scriptClass = new ScriptClass(
             clazz.getSimpleName(), clazz.getName(), 0,
@@ -394,7 +396,7 @@ final class AnonymousClassFactory {
         );
         return scriptClass;
     }
-    
+
     private static cn.langlang.javanter.ast.type.Type createTypeFromJavaType(Class<?> type) {
         String typeName;
         if (type.isPrimitive()) {
@@ -402,12 +404,12 @@ final class AnonymousClassFactory {
         } else if (type.isArray()) {
             Class<?> componentType = type.getComponentType();
             cn.langlang.javanter.ast.type.Type component = createTypeFromJavaType(componentType);
-            return new cn.langlang.javanter.ast.type.Type(null, component.getName(), 
+            return new cn.langlang.javanter.ast.type.Type(null, component.getName(),
                 component.getTypeArguments(), component.getArrayDimensions() + 1, new ArrayList<>());
         } else {
             typeName = type.getSimpleName();
         }
         return new cn.langlang.javanter.ast.type.Type(null, typeName, new ArrayList<>(), 0, new ArrayList<>());
     }
-    
+
 }

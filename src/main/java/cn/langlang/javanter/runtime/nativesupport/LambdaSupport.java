@@ -10,6 +10,7 @@ import cn.langlang.javanter.ast.type.Type;
 import cn.langlang.javanter.runtime.ExecutionEngine;
 import cn.langlang.javanter.runtime.exception.ReturnException;
 import cn.langlang.javanter.runtime.environment.Environment;
+import cn.langlang.javanter.runtime.model.Callable;
 import cn.langlang.javanter.runtime.model.LambdaObject;
 import cn.langlang.javanter.runtime.model.MethodReferenceObject;
 import cn.langlang.javanter.runtime.model.RuntimeObject;
@@ -93,13 +94,13 @@ class LambdaSupport {
         Environment previous = interpreter.getCurrentEnv();
         Environment newEnv = new Environment(closureEnv);
         interpreter.setCurrentEnv(newEnv);
-        
+
         try {
             List<LambdaExpression.LambdaParameter> params = lambdaExpr.getParameters();
             for (int i = 0; i < args.size() && i < params.size(); i++) {
                 newEnv.defineVariable(params.get(i).getName(), args.get(i));
             }
-            
+
             ASTNode body = lambdaExpr.getBody();
             if (body instanceof Expression) {
                 return interpreter.evaluateExpression((Expression) body);
@@ -114,30 +115,75 @@ class LambdaSupport {
         } finally {
             interpreter.setCurrentEnv(previous);
         }
-        
+
         return null;
     }
-    
+
+    /**
+     * Invokes any callable value the interpreter may hold: script lambdas, method
+     * references and already-converted host functional interfaces.
+     *
+     * <p>Native collection/stream handlers previously accepted only
+     * {@link LambdaObject}, so {@code list.forEach(System.out::println)} silently did
+     * nothing. Going through this single entry point makes every callable form work.
+     * Returns {@code null} when the value is not callable.</p>
+     */
+    @SuppressWarnings("unchecked")
+    Object invokeCallable(Object function, List<Object> args) {
+        if (function instanceof LambdaObject) {
+            return invoke((LambdaObject) function, args);
+        }
+        if (function instanceof MethodReferenceObject) {
+            return invokeMethodReference((MethodReferenceObject) function, args);
+        }
+        if (function instanceof java.util.function.Function) {
+            return ((java.util.function.Function<Object, Object>) function)
+                    .apply(args.isEmpty() ? null : args.get(0));
+        }
+        if (function instanceof java.util.function.Consumer) {
+            ((java.util.function.Consumer<Object>) function).accept(args.isEmpty() ? null : args.get(0));
+            return null;
+        }
+        if (function instanceof java.util.function.Supplier) {
+            return ((java.util.function.Supplier<Object>) function).get();
+        }
+        if (function instanceof java.util.function.Predicate) {
+            return ((java.util.function.Predicate<Object>) function)
+                    .test(args.isEmpty() ? null : args.get(0));
+        }
+        if (function instanceof java.util.function.BiFunction) {
+            return ((java.util.function.BiFunction<Object, Object, Object>) function)
+                    .apply(args.isEmpty() ? null : args.get(0), args.size() > 1 ? args.get(1) : null);
+        }
+        if (function instanceof Callable) {
+            return ((Callable) function).call(interpreter, function, args);
+        }
+        return null;
+    }
+
     Object invokeMethodReference(MethodReferenceObject methodRefObj, List<Object> args) {
         MethodReferenceExpression methodRef = methodRefObj.getMethodRef();
         Expression targetExpr = methodRef.getTarget();
         String methodName = methodRef.getMethodName();
-        
+
         if (methodName.equals("new")) {
             if (targetExpr instanceof ClassLiteralExpression) {
                 cn.langlang.javanter.ast.type.Type type = ((ClassLiteralExpression) targetExpr).getType();
-                if (type.getArrayDimensions() > 0 || type.getName().equals("int") || 
+                if (type.getArrayDimensions() > 0 || type.getName().equals("int") ||
                     type.getName().equals("long") || type.getName().equals("double")) {
                     int size = args.isEmpty() ? 0 : ((Number) args.get(0)).intValue();
                     return createArray(type, size);
                 }
             }
         }
-        
+
         if (targetExpr != null) {
             Object targetObj = interpreter.evaluateExpression(targetExpr);
             if (targetObj instanceof ScriptClass) {
                 ScriptClass scriptClass = (ScriptClass) targetObj;
+                if ("new".equals(methodName)) {
+                    return interpreter.instantiate(scriptClass, args);
+                }
                 ScriptMethod method = scriptClass.getMethod(methodName, args);
                 if (method != null && method.isStatic()) {
                     return interpreter.invokeMethod(null, method, args);
@@ -150,16 +196,57 @@ class LambdaSupport {
                     return interpreter.invokeMethod(runtimeObj, method, args);
                 }
             }
+            if (targetObj instanceof Class) {
+                return invokeHostMethodReference((Class<?>) targetObj, methodName, args);
+            }
             return dispatcher.invokeMethod(targetObj, methodName, args);
         }
-        
+
         return null;
     }
-    
+
+    /**
+     * Method references whose target is a type: constructor references
+     * ({@code ArrayList::new}), static references ({@code Math::abs}) and unbound
+     * instance references ({@code String::compareTo}, where the first call argument is
+     * the receiver).
+     */
+    private Object invokeHostMethodReference(Class<?> clazz, String methodName, List<Object> args) {
+        if ("new".equals(methodName)) {
+            java.lang.reflect.Constructor<?> constructor =
+                    ReflectionMatcher.findBestConstructor(clazz, args, argumentConverter());
+            if (constructor == null) {
+                throw new RuntimeException("No matching constructor for " + clazz.getName());
+            }
+            return ReflectionInvoker.invokeConstructor(constructor, args, argumentConverter());
+        }
+
+        // Static method reference.
+        java.lang.reflect.Method staticMethod = ReflectionMatcher.findBestMatch(
+                clazz, methodName, args, true, argumentConverter());
+        if (staticMethod != null && java.lang.reflect.Modifier.isStatic(staticMethod.getModifiers())) {
+            return ReflectionInvoker.invokeStaticMethod(staticMethod, args, argumentConverter());
+        }
+
+        // Unbound instance method reference: first argument is the receiver.
+        if (!args.isEmpty()) {
+            List<Object> receiverArgs = new ArrayList<>(args.subList(1, args.size()));
+            java.lang.reflect.Method instanceMethod = ReflectionMatcher.findBestMatch(
+                    clazz, methodName, receiverArgs, true, argumentConverter());
+            if (instanceMethod != null && !java.lang.reflect.Modifier.isStatic(instanceMethod.getModifiers())) {
+                return ReflectionInvoker.invokeMethod(args.get(0), instanceMethod, receiverArgs,
+                        argumentConverter());
+            }
+        }
+
+        throw new RuntimeException("Cannot resolve method reference " + clazz.getName()
+                + "::" + methodName);
+    }
+
     private Object createArray(cn.langlang.javanter.ast.type.Type type, int size) {
         String typeName = type.getName();
         int dims = type.getArrayDimensions();
-        
+
         if (dims > 1 || typeName.equals("int")) return new int[size];
         if (typeName.equals("long")) return new long[size];
         if (typeName.equals("double")) return new double[size];
@@ -170,34 +257,37 @@ class LambdaSupport {
         if (typeName.equals("short")) return new short[size];
         return new Object[size];
     }
-    
+
     Object convertLambda(LambdaObject lambda, Class<?> functionalInterface) {
-        if (java.util.function.Supplier.class.isAssignableFrom(functionalInterface)) {
+        // Exact-type checks: subtypes such as UnaryOperator (a Function) or
+        // IntConsumer (not a Consumer) must be handled by the generic proxy below,
+        // otherwise the converted object is not assignable to the parameter type.
+        if (functionalInterface == java.util.function.Supplier.class) {
             return (java.util.function.Supplier<Object>) () -> {
                 return invoke(lambda, new ArrayList<>());
             };
-        } else if (java.util.function.Consumer.class.isAssignableFrom(functionalInterface)) {
+        } else if (functionalInterface == java.util.function.Consumer.class) {
             return (java.util.function.Consumer<Object>) (arg) -> {
                 invoke(lambda, Arrays.asList(arg));
             };
-        } else if (java.util.function.Function.class.isAssignableFrom(functionalInterface)) {
+        } else if (functionalInterface == java.util.function.Function.class) {
             return (java.util.function.Function<Object, Object>) (arg) -> {
                 return invoke(lambda, Arrays.asList(arg));
             };
-        } else if (java.util.function.Predicate.class.isAssignableFrom(functionalInterface)) {
+        } else if (functionalInterface == java.util.function.Predicate.class) {
             return (java.util.function.Predicate<Object>) (arg) -> {
                 Object result = invoke(lambda, Arrays.asList(arg));
                 return interpreter.toBoolean(result);
             };
-        } else if (java.util.function.BiFunction.class.isAssignableFrom(functionalInterface)) {
+        } else if (functionalInterface == java.util.function.BiFunction.class) {
             return (java.util.function.BiFunction<Object, Object, Object>) (a, b) -> {
                 return invoke(lambda, Arrays.asList(a, b));
             };
-        } else if (java.util.function.BiConsumer.class.isAssignableFrom(functionalInterface)) {
+        } else if (functionalInterface == java.util.function.BiConsumer.class) {
             return (java.util.function.BiConsumer<Object, Object>) (a, b) -> {
                 invoke(lambda, Arrays.asList(a, b));
             };
-        } else if (Runnable.class.isAssignableFrom(functionalInterface)) {
+        } else if (functionalInterface == Runnable.class) {
             return (Runnable) () -> {
                 invoke(lambda, new ArrayList<>());
             };
@@ -259,17 +349,17 @@ class LambdaSupport {
             return false;
         }
     }
-    
+
     Object convertMethodReference(MethodReferenceObject methodRef, Class<?> functionalInterface) {
-        if (java.util.function.Supplier.class.isAssignableFrom(functionalInterface)) {
+        if (functionalInterface == java.util.function.Supplier.class) {
             return (java.util.function.Supplier<Object>) () -> {
                 return invokeMethodReference(methodRef, new ArrayList<>());
             };
-        } else if (java.util.function.Consumer.class.isAssignableFrom(functionalInterface)) {
+        } else if (functionalInterface == java.util.function.Consumer.class) {
             return (java.util.function.Consumer<Object>) (arg) -> {
                 invokeMethodReference(methodRef, Arrays.asList(arg));
             };
-        } else if (java.util.function.Function.class.isAssignableFrom(functionalInterface)) {
+        } else if (functionalInterface == java.util.function.Function.class) {
             return (java.util.function.Function<Object, Object>) (arg) -> {
                 return invokeMethodReference(methodRef, Arrays.asList(arg));
             };
@@ -295,5 +385,5 @@ class LambdaSupport {
         }
         return methodRef;
     }
-    
+
 }

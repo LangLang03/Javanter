@@ -18,7 +18,7 @@ import java.util.List;
  * evaluating expressions; this class knows how casts, type variables, arrays and
  * host/script class identity interact.</p>
  */
-final class TypeCoercion {
+public final class TypeCoercion {
     private final Interpreter interpreter;
     private final TypeRegistry typeRegistry;
 
@@ -145,6 +145,24 @@ final class TypeCoercion {
 
         // Unresolvable names can legitimately be method/class type variables (T, E...).
         return isTypeVariableName(typeName);
+    }
+
+    /** Whether the component type of an array check can be resolved at all. */
+    boolean canResolveArrayType(String componentTypeName) {
+        if (componentTypeName == null) {
+            return false;
+        }
+        if (typeRegistry.isPrimitiveType(componentTypeName)) {
+            return true;
+        }
+        if (typeRegistry.getClassLiteral(componentTypeName) != null) {
+            return true;
+        }
+        if (interpreter.resolveHostClass(componentTypeName) != null) {
+            return true;
+        }
+        return interpreter.resolveClass(
+                new Type(null, componentTypeName, new ArrayList<>(), 0, new ArrayList<>())) != null;
     }
 
     boolean checkArrayInstance(Object value, String typeName) {

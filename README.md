@@ -3,12 +3,13 @@
 [![Java](https://img.shields.io/badge/Java-17%2B-blue.svg)](https://www.java.com/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-green.svg)](LICENSE)
 
-A Java interpreter written in pure Java, supporting Java 17 syntax including records, sealed classes, pattern matching, and more.
+A Java interpreter written in pure Java, supporting Java 17 syntax (records, sealed classes, pattern matching, switch expressions) plus Java 21 pattern matching for `switch` and record patterns.
 
 ## Features
 
-- **Java 17 Syntax Support**: Full support for modern Java features including records (compact/explicit constructors, instance methods, varargs components), sealed classes, pattern matching, switch expressions, text blocks, and var keyword
+- **Java 17 Syntax Support**: Full support for modern Java features including records (compact/explicit constructors, instance methods, varargs components), sealed classes, pattern matching for `instanceof`, switch expressions, text blocks, and var keyword
   (module descriptors - `module-info.java` - are not interpreted)
+- **Java 21 Pattern Switch**: Type patterns (`case String s`), record deconstruction patterns (`case Point(int x, int y)`, nested), `when` guards, `case null` / `case null, default`, and multiple constant labels, in both statement and expression form (Java 21 rules: one pattern per label, guards only on patterns)
 - **Java 8+ Features**: Lambda expressions (`x -> x * 2`) and method references (`String::compareTo`)
 - **Complete Generics System**: Type erasure, bridge method generation, type inference
 - **Script Reflection**: `Class`/`Method`/`Field`/`Constructor` reflection over script classes, including
@@ -58,22 +59,24 @@ Javanter
   ├── parser/         Recursive descent parser, Pratt parser
   │     ├── StatementParser / TypeDeclarationParser
   │     ├── ExpressionParser / NewExpressionParser
+  │     ├── CaseLabelParser      case/default labels, Java 21 patterns, when guards
   │     └── DeclarationParser
   ├── ast/            Complete AST node definitions
   ├── interpreter/     Core execution engine
   │     ├── evaluator/   Expression evaluation (ExpressionEvaluator + InvocationEvaluator,
   │     │                FieldAccessEvaluator, AnonymousClassFactory, TypeCoercion,
-  │     │                ArrayFactory, Operators)
+  │     │                ArrayFactory, Operators, SwitchMatcher + PatternMatcher)
   │     ├── executor/    Statement/declaration execution (StatementExecutor,
   │     │                DeclarationExecutor + Enum/Record handlers + DeclarationValidator)
   │     ├── exception/   Control flow exceptions
-  │     ├── ClassInitializer.java     Class initialization / main discovery
+  │     ├── ClassInitializer.java     Static + instance initialization / main discovery
   │     ├── ClassPathScanner.java     JVM classpath / JAR / Android DEX scanning
-  │     ├── ValueConversions.java     Primitive value conversions
+  │     ├── ValueConversions.java     Primitive value conversions / declaration-driven widening
   │     ├── AccessController.java     Access control checking
   │     └── TypeConverter.java        Type/array conversion
   ├── runtime/
-  │     ├── model/       Runtime objects (ScriptClass + MethodResolver + TypeMatcher)
+  │     ├── model/       Runtime objects and model API (ScriptClass + MethodResolver +
+  │     │                TypeMatcher + ScriptClassHierarchy + ScriptClassBuilder)
   │     ├── environment/  Scoped environment chain
   │     ├── nativesupport/ Standard library bridge
   │     │     ├── StandardLibrary.java          Method dispatch facade
@@ -81,9 +84,15 @@ Javanter
   │     │     ├── LambdaSupport.java            Lambda / method reference support
   │     │     ├── ThreadFactory.java            Script-driven host threads
   │     │     ├── HostObjectFactory.java        Reflective host object creation
-  │     │     ├── ReflectionMemberDispatcher.java  Reflection value dispatch
+  │     │     ├── ReflectionMemberDispatcher.java  Reflection dispatch router
+  │     │     ├── HostClassDispatcher.java      Host Class handles
+  │     │     ├── HostMemberDispatcher.java     Host Method/Field/Constructor handles
+  │     │     ├── ScriptClassReflector.java     Script Class handles
+  │     │     ├── ScriptMemberReflector.java    Script Method/Field handles
+  │     │     ├── ReflectionMatcher.java        Overload resolution / scoring
   │     │     ├── ReflectionInvoker.java        Reflection invocation bridge
   │     │     └── MethodBuilder.java            Method registration builder
+  │     ├── ClassLoading.java     Context-classloader-aware host class lookup (-cp)
   │     ├── TypeConstants.java    Type constant definitions
   │     ├── ExceptionConstants.java Exception constant definitions
   │     ├── ExceptionMatcher.java     Catch matching (single source of truth)
@@ -166,15 +175,23 @@ Handles all statement types:
 ## Running
 
 ```bash
-java -cp target/javanter-1.0.jar cn.langlang.javainterpreter.Main [options]
+./gradlew build
+java -jar build/libs/Javanter-1.0-SNAPSHOT.jar [options] <file.java>...
+
+# examples
+java -jar build/libs/Javanter-1.0-SNAPSHOT.jar Hello.java
+java -jar build/libs/Javanter-1.0-SNAPSHOT.jar -lint Hello.java
+java -jar build/libs/Javanter-1.0-SNAPSHOT.jar -cp libs/* Hello.java
 ```
 
 ### Options
 
 - `-main <class>`: Specify main class name
-- `-lint <file>`: Static analysis only
-- `-exec <file>`: Execute script file
-- `-cp <path>`: Additional classpath
+- `-lint`: Static analysis only (no execution)
+- `-exec <file>`: Add a script file to execute (same as a positional file)
+- `-cp <path>`: Additional classpath, repeatable or `:`-separated
+- `-v`, `--version`: Print version
+- `-h`, `--help`: Print usage
 
 ### Programmatic Usage
 
@@ -283,12 +300,19 @@ src/main/java/cn/langlang/javainterpreter/
 | Java 15+ | Text blocks (multi-line strings) |
 | Java 16+ | Records, pattern matching for instanceof |
 | Java 17+ | Sealed classes and interfaces |
+| Java 21 | Pattern matching for switch (type patterns, record patterns, guards, `case null` / `case null, default`) |
 
 ## Limitations
 
 - Native method declarations not supported
 - Some reflection features limited
 - Explicit locks (ReentrantLock) not supported
+- Java 21 pattern switch is checked at runtime, not by a full compile-time type checker:
+  record-pattern validity/arity and non-exhaustive switch expressions throw at runtime,
+  and static errors such as a wrapper pattern over a primitive selector are not rejected
+- Reference array type patterns (`case String[] xs`) are matched element-wise, because
+  the interpreter represents reference arrays as `Object[]`
+- Static initializers of interfaces/enums/records run, but `module-info.java` is not interpreted
 
 ## License
 

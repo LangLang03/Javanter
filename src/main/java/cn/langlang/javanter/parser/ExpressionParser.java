@@ -12,6 +12,7 @@ import cn.langlang.javanter.ast.declaration.*;
 import java.util.*;
 
 public class ExpressionParser {
+    private CaseLabelParser caseLabelParser;
     private static final int PRECEDENCE_MULTIPLICATIVE = 12;
     private static final int PRECEDENCE_ADDITIVE = 11;
     private static final int PRECEDENCE_SHIFT = 10;
@@ -23,14 +24,14 @@ public class ExpressionParser {
     private static final int PRECEDENCE_LOGICAL_AND = 4;
     private static final int PRECEDENCE_LOGICAL_OR = 3;
     private static final int PRECEDENCE_NONE = -1;
-    
+
     private final TokenReader reader;
     private final ModifierAndAnnotationParser modifierAndAnnotationParser;
     private final TypeParser typeParser;
     private StatementParser statementParser;
     private DeclarationParser declarationParser;
     private final NewExpressionParser newExpressionParser;
-    
+
     public ExpressionParser(TokenReader reader, ModifierAndAnnotationParser modifierAndAnnotationParser, TypeParser typeParser) {
         this.reader = reader;
         this.modifierAndAnnotationParser = modifierAndAnnotationParser;
@@ -38,32 +39,32 @@ public class ExpressionParser {
         this.newExpressionParser = new NewExpressionParser(reader, modifierAndAnnotationParser,
                 typeParser, this);
     }
-    
+
     public void setStatementParser(StatementParser statementParser) {
         this.statementParser = statementParser;
     }
-    
+
     public void setDeclarationParser(DeclarationParser declarationParser) {
         this.declarationParser = declarationParser;
         this.newExpressionParser.setDeclarationParser(declarationParser);
     }
-    
+
     public Expression parseExpression() {
         return parseAssignmentExpression();
     }
-    
+
     public Expression parseAssignmentExpression() {
         Expression expression = parseTernaryExpression();
-        
+
         if (isAssignmentOperator(reader.peek().getType())) {
             Token token = reader.advance();
             Expression value = parseAssignmentExpression();
             return new AssignmentExpression(token, expression, token.getType(), value);
         }
-        
+
         return expression;
     }
-    
+
     public boolean isAssignmentOperator(TokenType type) {
         return type == TokenType.ASSIGN || type == TokenType.PLUS_ASSIGN ||
                type == TokenType.MINUS_ASSIGN || type == TokenType.STAR_ASSIGN ||
@@ -72,29 +73,29 @@ public class ExpressionParser {
                type == TokenType.XOR_ASSIGN || type == TokenType.LSHIFT_ASSIGN ||
                type == TokenType.RSHIFT_ASSIGN || type == TokenType.URSHIFT_ASSIGN;
     }
-    
+
     public Expression parseTernaryExpression() {
         Expression expression = parseBinaryExpression(0);
-        
+
         if (reader.match(TokenType.QUESTION)) {
             Expression trueExpr = parseExpression();
             reader.consume(TokenType.COLON, "Expected ':' in ternary expression");
             Expression falseExpr = parseTernaryExpression();
             return new TernaryExpression(expression.getToken(), expression, trueExpr, falseExpr);
         }
-        
+
         return expression;
     }
-    
+
     public Expression parseBinaryExpression(int precedence) {
         Expression left = parseUnaryExpression();
-        
+
         while (true) {
             TokenType op = reader.peek().getType();
             int opPrecedence = getOperatorPrecedence(op);
-            
+
             if (opPrecedence < precedence) break;
-            
+
             if (op == TokenType.INSTANCEOF) {
                 reader.advance();
                 modifierAndAnnotationParser.parseAnnotations();
@@ -102,12 +103,12 @@ public class ExpressionParser {
                 Type type = typeParser.parseType();
                 String patternVariable = null;
                 boolean hasPattern = false;
-                
+
                 if (reader.check(TokenType.IDENTIFIER) || isContextualIdentifier(reader.peek().getType())) {
                     patternVariable = reader.advance().getLexeme();
                     hasPattern = true;
                 }
-                
+
                 left = new InstanceOfExpression(reader.previous(), left, type, patternVariable, hasPattern);
             } else {
                 reader.advance();
@@ -115,10 +116,10 @@ public class ExpressionParser {
                 left = new BinaryExpression(reader.previous(), left, op, right);
             }
         }
-        
+
         return left;
     }
-    
+
     private int getOperatorPrecedence(TokenType type) {
         switch (type) {
             case STAR:
@@ -155,7 +156,7 @@ public class ExpressionParser {
                 return PRECEDENCE_NONE;
         }
     }
-    
+
     public Expression parseUnaryExpression() {
         if (reader.match(TokenType.PLUS)) {
             return new UnaryExpression(reader.previous(), TokenType.PLUS, parseUnaryExpression(), true);
@@ -175,23 +176,23 @@ public class ExpressionParser {
         if (reader.match(TokenType.TILDE)) {
             return new UnaryExpression(reader.previous(), TokenType.TILDE, parseUnaryExpression(), true);
         }
-        
+
         Expression expression = parsePostfixExpression();
-        
+
         if (reader.match(TokenType.PLUSPLUS)) {
             return new UnaryExpression(reader.previous(), TokenType.PLUSPLUS, expression, false);
         }
         if (reader.match(TokenType.MINUSMINUS)) {
             return new UnaryExpression(reader.previous(), TokenType.MINUSMINUS, expression, false);
         }
-        
+
         return expression;
     }
-    
+
     public Expression parsePostfixExpression() {
         return parsePostfixFrom(parsePrimaryExpression());
     }
-    
+
     public Expression parsePostfixExpressionWithPrefix(Expression prefix) {
         return parsePostfixFrom(prefix);
     }
@@ -201,26 +202,26 @@ public class ExpressionParser {
         while (true) {
             if (reader.match(TokenType.DOT)) {
                 List<Annotation> annotations = modifierAndAnnotationParser.parseAnnotations();
-                
+
                 if (reader.match(TokenType.NEW)) {
                     expression = newExpressionParser.parseInnerClassCreation(expression);
                 } else if (reader.match(TokenType.SUPER)) {
-                    SuperExpression superExpr = new SuperExpression(reader.previous(), 
-                        expression instanceof IdentifierExpression ? 
+                    SuperExpression superExpr = new SuperExpression(reader.previous(),
+                        expression instanceof IdentifierExpression ?
                             ((IdentifierExpression) expression).getName() : null);
-                    
+
                     if (reader.match(TokenType.DOT)) {
                         String name = consumeIdentifier("Expected method or field name");
-                        
+
                         if (reader.match(TokenType.LPAREN)) {
                             List<TypeArgument> typeArgs = new ArrayList<>();
                             List<Expression> args = new ArrayList<>();
-                            
+
                             if (!reader.check(TokenType.RPAREN)) {
                                 args = parseArgumentList();
                             }
                             reader.consume(TokenType.RPAREN, "Expected ')' after arguments");
-                            
+
                             expression = new MethodInvocationExpression(reader.previous(), superExpr, typeArgs, name, args);
                         } else {
                             expression = new FieldAccessExpression(reader.previous(), superExpr, name);
@@ -250,16 +251,16 @@ public class ExpressionParser {
                     }
                 } else {
                     String name = consumeIdentifier("Expected identifier");
-                    
+
                     if (reader.match(TokenType.LPAREN)) {
                         List<TypeArgument> typeArgs = new ArrayList<>();
                         List<Expression> args = new ArrayList<>();
-                        
+
                         if (!reader.check(TokenType.RPAREN)) {
                             args = parseArgumentList();
                         }
                         reader.consume(TokenType.RPAREN, "Expected ')' after arguments");
-                        
+
                         expression = new MethodInvocationExpression(reader.previous(), expression, typeArgs, name, args);
                     } else {
                         expression = new FieldAccessExpression(reader.previous(), expression, name);
@@ -280,14 +281,14 @@ public class ExpressionParser {
                 if (reader.match(TokenType.LT)) {
                     typeArgs = typeParser.parseTypeArguments();
                 }
-                
+
                 String methodName;
                 if (reader.match(TokenType.NEW)) {
                     methodName = "new";
                 } else {
                     methodName = consumeIdentifier("Expected method name");
                 }
-                
+
                 expression = new MethodReferenceExpression(reader.previous(), expression, typeArgs, methodName);
             } else if (reader.match(TokenType.PLUSPLUS)) {
                 expression = new UnaryExpression(reader.previous(), TokenType.PLUSPLUS, expression, false);
@@ -373,14 +374,14 @@ public class ExpressionParser {
         }
         throw new Parser.ParseError(token, message);
     }
-    
+
     public Expression parseBinaryExpressionRest(Expression left, int precedence) {
         while (true) {
             TokenType op = reader.peek().getType();
             int opPrecedence = getOperatorPrecedence(op);
-            
+
             if (opPrecedence < precedence) break;
-            
+
             if (op == TokenType.INSTANCEOF) {
                 reader.advance();
                 modifierAndAnnotationParser.parseAnnotations();
@@ -399,10 +400,10 @@ public class ExpressionParser {
                 left = new BinaryExpression(reader.previous(), left, op, right);
             }
         }
-        
+
         return left;
     }
-    
+
     public Expression parseTernaryExpressionRest(Expression expression) {
         if (reader.match(TokenType.QUESTION)) {
             Expression trueExpr = parseExpression();
@@ -410,27 +411,27 @@ public class ExpressionParser {
             Expression falseExpr = parseTernaryExpression();
             return new TernaryExpression(expression.getToken(), expression, trueExpr, falseExpr);
         }
-        
+
         return expression;
     }
-    
+
     public Expression parsePrimaryExpression() {
         if (reader.match(TokenType.LPAREN)) {
             return parseParenthesizedOrCastExpression();
         }
-        
+
         if (reader.match(TokenType.NEW)) {
             return newExpressionParser.parseNewExpression();
         }
-        
+
         if (reader.match(TokenType.THIS)) {
             return new ThisExpression(reader.previous(), null);
         }
-        
+
         if (reader.match(TokenType.SUPER)) {
             return new SuperExpression(reader.previous(), null);
         }
-        
+
         if (reader.match(TokenType.SWITCH)) {
             return parseSwitchExpression();
         }
@@ -443,41 +444,41 @@ public class ExpressionParser {
             }
             throw new Parser.ParseError(voidToken, "'void' is only allowed as void.class");
         }
-        
+
         if (reader.check(TokenType.INT) || reader.check(TokenType.LONG) || reader.check(TokenType.SHORT) ||
             reader.check(TokenType.BYTE) || reader.check(TokenType.CHAR) || reader.check(TokenType.BOOLEAN) ||
             reader.check(TokenType.FLOAT) || reader.check(TokenType.DOUBLE)) {
             Token typeToken = reader.advance();
             String typeName = typeToken.getLexeme();
-            
+
             int arrayDims = 0;
             while (reader.match(TokenType.LBRACKET)) {
                 reader.consume(TokenType.RBRACKET, "Expected ']' after '['");
                 arrayDims++;
             }
-            
+
             if (reader.match(TokenType.COLONCOLON)) {
                 List<TypeArgument> typeArgs = new ArrayList<>();
                 if (reader.match(TokenType.LT)) {
                     typeArgs = typeParser.parseTypeArguments();
                 }
-                
+
                 String methodName;
                 if (reader.match(TokenType.NEW)) {
                     methodName = "new";
                 } else {
                     methodName = reader.consume(TokenType.IDENTIFIER, "Expected method name").getLexeme();
                 }
-                
+
                 Type type = new Type(typeToken, typeName, new ArrayList<>(), arrayDims, new ArrayList<>());
-                return new MethodReferenceExpression(reader.previous(), 
+                return new MethodReferenceExpression(reader.previous(),
                     new ClassLiteralExpression(typeToken, type), typeArgs, methodName);
             }
-            
+
             Type type = new Type(typeToken, typeName, new ArrayList<>(), arrayDims, new ArrayList<>());
             return new ClassLiteralExpression(typeToken, type);
         }
-        
+
         if (reader.match(TokenType.INT_LITERAL)) {
             return new LiteralExpression(reader.previous(), reader.previous().getLiteral());
         }
@@ -502,36 +503,36 @@ public class ExpressionParser {
         if (reader.match(TokenType.NULL_LITERAL)) {
             return new LiteralExpression(reader.previous(), null);
         }
-        
+
         if (reader.check(TokenType.IDENTIFIER) || isContextualIdentifier(reader.peek().getType())) {
             Token identifier = reader.advance();
-            
+
             if (reader.match(TokenType.ARROW)) {
                 List<LambdaExpression.LambdaParameter> params = new ArrayList<>();
                 params.add(new LambdaExpression.LambdaParameter(null, identifier.getLexeme()));
                 return parseLambdaExpression(params);
             }
-            
+
             if (reader.match(TokenType.LPAREN)) {
                 List<TypeArgument> typeArgs = new ArrayList<>();
                 List<Expression> args = new ArrayList<>();
-                
+
                 if (!reader.check(TokenType.RPAREN)) {
                     args = parseArgumentList();
                 }
                 reader.consume(TokenType.RPAREN, "Expected ')' after arguments");
-                
+
                 return new MethodInvocationExpression(identifier, null, typeArgs, identifier.getLexeme(), args);
             }
             return new IdentifierExpression(identifier, identifier.getLexeme());
         }
-        
+
         throw new Parser.ParseError(reader.peek(), "Expected expression");
     }
-    
+
     public Expression parseParenthesizedOrCastExpression() {
         int save = reader.getCurrentPosition();
-        
+
         if (reader.check(TokenType.RPAREN)) {
             reader.match(TokenType.RPAREN);
             if (reader.match(TokenType.ARROW)) {
@@ -539,14 +540,14 @@ public class ExpressionParser {
             }
             reader.setCurrentPosition(save);
         }
-        
+
         if (reader.check(TokenType.IDENTIFIER)) {
             int paramSave = reader.getCurrentPosition();
             try {
                 List<LambdaExpression.LambdaParameter> params = new ArrayList<>();
                 String name = reader.advance().getLexeme();
                 params.add(new LambdaExpression.LambdaParameter(null, name));
-                
+
                 if (reader.match(TokenType.RPAREN) && reader.match(TokenType.ARROW)) {
                     return parseLambdaExpression(params);
                 }
@@ -554,7 +555,7 @@ public class ExpressionParser {
             }
             reader.setCurrentPosition(paramSave);
         }
-        
+
         try {
             Type type = typeParser.parseType();
             List<Type> additionalBounds = new ArrayList<>();
@@ -577,29 +578,29 @@ public class ExpressionParser {
         } catch (Exception e) {
             // fall through to lambda/parenthesized handling
         }
-        
+
         reader.setCurrentPosition(save);
-        
+
         List<LambdaExpression.LambdaParameter> params = tryParseLambdaParameters();
         if (params != null && reader.match(TokenType.ARROW)) {
             return parseLambdaExpression(params);
         }
-        
+
         reader.setCurrentPosition(save);
         Expression expression = parseExpression();
         reader.consume(TokenType.RPAREN, "Expected ')' after expression");
         return new ParenthesizedExpression(reader.previous(), expression);
     }
-    
+
     private List<LambdaExpression.LambdaParameter> tryParseLambdaParameters() {
         int save = reader.getCurrentPosition();
         try {
             List<LambdaExpression.LambdaParameter> params = new ArrayList<>();
-            
+
             if (reader.check(TokenType.RPAREN)) {
                 return params;
             }
-            
+
             do {
                 modifierAndAnnotationParser.parseAnnotations();
                 reader.match(TokenType.FINAL);
@@ -623,7 +624,7 @@ public class ExpressionParser {
                 String name = consumeIdentifier("Expected parameter name");
                 params.add(new LambdaExpression.LambdaParameter(paramType, name));
             } while (reader.match(TokenType.COMMA));
-            
+
             if (reader.match(TokenType.RPAREN)) {
                 return params;
             }
@@ -633,7 +634,7 @@ public class ExpressionParser {
         reader.setCurrentPosition(save);
         return null;
     }
-    
+
     public Expression parseLambdaExpression(List<LambdaExpression.LambdaParameter> params) {
         ASTNode body;
         if (reader.match(TokenType.LBRACE)) {
@@ -643,7 +644,7 @@ public class ExpressionParser {
         }
         return new LambdaExpression(reader.previous(), params, body);
     }
-    
+
     public ArrayInitializerExpression parseArrayInitializer() {
         return newExpressionParser.parseArrayInitializer();
     }
@@ -652,44 +653,40 @@ public class ExpressionParser {
         if (reader.match(TokenType.AT)) {
             return modifierAndAnnotationParser.parseAnnotation();
         }
-        
+
         if (reader.match(TokenType.LBRACE)) {
             return modifierAndAnnotationParser.parseAnnotationArrayInitializer();
         }
-        
+
         return parseExpression();
     }
-    
+
+    public void setCaseLabelParser(CaseLabelParser caseLabelParser) {
+        this.caseLabelParser = caseLabelParser;
+    }
+
     public Expression parseSwitchExpression() {
         Token token = reader.previous();
         reader.consume(TokenType.LPAREN, "Expected '(' after 'switch'");
         Expression selector = parseExpression();
         reader.consume(TokenType.RPAREN, "Expected ')' after selector");
         reader.consume(TokenType.LBRACE, "Expected '{' after switch");
-        
+
         List<SwitchExpression.SwitchCase> cases = new ArrayList<>();
-        
+        boolean sawArrow = false;
+        boolean sawColon = false;
+
         while (!reader.check(TokenType.RBRACE) && !reader.check(TokenType.EOF)) {
             List<CaseLabel> labels = new ArrayList<>();
-            
-            if (reader.match(TokenType.DEFAULT)) {
-                labels.add(new CaseLabel(reader.previous(), true, new ArrayList<>()));
-            } else {
-                reader.consume(TokenType.CASE, "Expected 'case' or 'default'");
-                List<Expression> values = new ArrayList<>();
-                
-                do {
-                    // Java allows constant expressions and qualified enum constants
-                    // (e.g. case Color.RED, case 1 + 2) as switch labels.
-                    values.add(parseExpression());
-                } while (reader.match(TokenType.COMMA));
-                
-                labels.add(new CaseLabel(token, false, values));
-            }
-            
+            // Shared with the statement switch: constant labels, `null`, Java 21
+            // patterns and `when` guards are all handled by CaseLabelParser.
+            labels.add(caseLabelParser.parse());
+
             boolean isArrow = reader.match(TokenType.ARROW);
+            sawArrow |= isArrow;
+            sawColon |= !isArrow;
             ASTNode body;
-            
+
             if (isArrow) {
                 if (reader.check(TokenType.LBRACE)) {
                     reader.match(TokenType.LBRACE);
@@ -706,84 +703,51 @@ public class ExpressionParser {
             } else {
                 reader.consume(TokenType.COLON, "Expected ':' in switch expression");
                 List<Statement> statements = new ArrayList<>();
-                while (!reader.check(TokenType.CASE) && !reader.check(TokenType.DEFAULT) && 
+                while (!reader.check(TokenType.CASE) && !reader.check(TokenType.DEFAULT) &&
                        !reader.check(TokenType.RBRACE) && !reader.check(TokenType.EOF)) {
                     statements.add(statementParser.parseStatement());
                 }
                 body = new BlockStatement(token, statements);
             }
-            
+
             cases.add(new SwitchExpression.SwitchCase(labels, body, isArrow));
         }
-        
+
         reader.consume(TokenType.RBRACE, "Expected '}' after switch");
+        if (sawArrow && sawColon) {
+            throw new Parser.ParseError(token,
+                    "switch cases must all use the same syntax ('->' or ':')");
+        }
+        List<CaseLabel> labels = new ArrayList<>();
+        for (SwitchExpression.SwitchCase switchCase : cases) {
+            labels.addAll(switchCase.getLabels());
+        }
+        CaseLabelParser.validateCaseList(labels);
         return new SwitchExpression(token, selector, cases);
     }
-    
-    private CaseLabel parseCaseLabelForExpression() {
-        Token token = reader.peek();
-        
-        if (reader.match(TokenType.DEFAULT)) {
-            return new CaseLabel(token, true, new ArrayList<>());
-        }
-        
-        reader.consume(TokenType.CASE, "Expected 'case' or 'default'");
-        List<Expression> values = new ArrayList<>();
-        
-        if (reader.check(TokenType.NULL)) {
-            reader.advance();
-            values.add(new LiteralExpression(reader.previous(), null));
-        } else {
-            values.add(parseLiteralOrIdentifier());
-        }
-        
-        return new CaseLabel(token, false, values);
-    }
-    
-    private Expression parseLiteralOrIdentifier() {
-        if (reader.match(TokenType.INT_LITERAL)) {
-            return new LiteralExpression(reader.previous(), reader.previous().getLiteral());
-        } else if (reader.match(TokenType.LONG_LITERAL)) {
-            return new LiteralExpression(reader.previous(), reader.previous().getLiteral());
-        } else if (reader.match(TokenType.FLOAT_LITERAL)) {
-            return new LiteralExpression(reader.previous(), reader.previous().getLiteral());
-        } else if (reader.match(TokenType.DOUBLE_LITERAL)) {
-            return new LiteralExpression(reader.previous(), reader.previous().getLiteral());
-        } else if (reader.match(TokenType.CHAR_LITERAL)) {
-            return new LiteralExpression(reader.previous(), reader.previous().getLiteral());
-        } else if (reader.match(TokenType.STRING_LITERAL)) {
-            return new LiteralExpression(reader.previous(), reader.previous().getLiteral());
-        } else if (reader.match(TokenType.BOOLEAN_LITERAL)) {
-            return new LiteralExpression(reader.previous(), reader.previous().getLiteral());
-        } else if (reader.check(TokenType.IDENTIFIER)
-                || isContextualIdentifier(reader.peek().getType())) {
-            Token token = reader.advance();
-            return new IdentifierExpression(token, token.getLexeme());
-        }
-        
-        return parsePrimaryExpression();
-    }
-    
+
+
+
     public List<Expression> parseArgumentList() {
         List<Expression> arguments = new ArrayList<>();
-        
+
         do {
             arguments.add(parseExpression());
         } while (reader.match(TokenType.COMMA));
-        
+
         return arguments;
     }
-    
+
     String parseQualifiedName() {
         StringBuilder sb = new StringBuilder();
         sb.append(reader.consume(TokenType.IDENTIFIER, "Expected identifier").getLexeme());
-        
+
         while (reader.check(TokenType.DOT) && reader.checkNext(TokenType.IDENTIFIER)) {
             reader.match(TokenType.DOT);
             sb.append(".");
             sb.append(reader.advance().getLexeme());
         }
-        
+
         return sb.toString();
     }
 }

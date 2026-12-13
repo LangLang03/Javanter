@@ -1,17 +1,17 @@
 package cn.langlang.javanter;
 
-import cn.langlang.javanter.api.JavaInterpreter;
+import cn.langlang.javanter.api.JavaSession;
 import org.junit.jupiter.api.*;
 import static org.junit.jupiter.api.Assertions.*;
 import java.io.*;
 
 public class DynamicImportTest {
     
-    private JavaInterpreter interpreter;
+    private JavaSession interpreter;
     
     @BeforeEach
     public void setUp() {
-        interpreter = new JavaInterpreter();
+        interpreter = new JavaSession();
     }
     
     @Test

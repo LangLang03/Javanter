@@ -1,51 +1,36 @@
 package cn.langlang.javanter.runtime.nativesupport;
 
 import java.util.*;
-import java.util.function.*;
 
-public class NativeMethodRegistry {
-    private final Map<Class<?>, Map<String, MethodHandler>> methodRegistry = new HashMap<>();
-    private final Map<Class<?>, Map<String, FieldHandler>> fieldRegistry = new HashMap<>();
-    
+/** Built once per engine. Class methods take precedence over inherited interface handlers. */
+final class NativeMethodRegistry {
+    private final Map<Class<?>, Map<String, MethodHandler>> methods = new HashMap<>();
+
     @FunctionalInterface
-    public interface MethodHandler {
+    interface MethodHandler {
         Object invoke(Object target, String methodName, List<Object> args);
     }
-    
-    @FunctionalInterface
-    public interface FieldHandler {
-        Object get(Object target, String fieldName);
+
+    void registerMethod(Class<?> type, String name, MethodHandler handler) {
+        methods.computeIfAbsent(type, ignored -> new HashMap<>()).put(name, handler);
     }
-    
-    public void registerMethod(Class<?> targetClass, String methodName, MethodHandler handler) {
-        methodRegistry.computeIfAbsent(targetClass, k -> new HashMap<>()).put(methodName, handler);
+
+    MethodHandler find(Class<?> type, String name) {
+        for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+            var handler = methods.getOrDefault(current, Map.of()).get(name);
+            if (handler != null) return handler;
+        }
+        return findInterface(type, name, new HashSet<>());
     }
-    
-    public void registerField(Class<?> targetClass, String fieldName, FieldHandler handler) {
-        fieldRegistry.computeIfAbsent(targetClass, k -> new HashMap<>()).put(fieldName, handler);
-    }
-    
-    public MethodHandler getMethodHandler(Class<?> targetClass, String methodName) {
-        Map<String, MethodHandler> methods = methodRegistry.get(targetClass);
-        return methods != null ? methods.get(methodName) : null;
-    }
-    
-    public FieldHandler getFieldHandler(Class<?> targetClass, String fieldName) {
-        Map<String, FieldHandler> fields = fieldRegistry.get(targetClass);
-        return fields != null ? fields.get(fieldName) : null;
-    }
-    
-    public boolean hasMethodHandler(Class<?> targetClass, String methodName) {
-        Map<String, MethodHandler> methods = methodRegistry.get(targetClass);
-        return methods != null && methods.containsKey(methodName);
-    }
-    
-    public boolean hasFieldHandler(Class<?> targetClass, String fieldName) {
-        Map<String, FieldHandler> fields = fieldRegistry.get(targetClass);
-        return fields != null && fields.containsKey(fieldName);
-    }
-    
-    public Map<Class<?>, Map<String, MethodHandler>> getMethodRegistry() {
-        return methodRegistry;
+
+    private MethodHandler findInterface(Class<?> type, String name, Set<Class<?>> visited) {
+        if (type == null) return null;
+        for (var iface : type.getInterfaces()) {
+            if (!visited.add(iface)) continue;
+            var handler = methods.getOrDefault(iface, Map.of()).get(name);
+            if (handler == null) handler = findInterface(iface, name, visited);
+            if (handler != null) return handler;
+        }
+        return findInterface(type.getSuperclass(), name, visited);
     }
 }

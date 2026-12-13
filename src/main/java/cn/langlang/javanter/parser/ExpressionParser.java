@@ -266,10 +266,9 @@ public class ExpressionParser {
                         expression = new FieldAccessExpression(reader.previous(), expression, name);
                     }
                 }
-            } else if (reader.check(TokenType.LBRACKET) && isArrayClassLiteralAhead()) {
+            } else if (reader.check(TokenType.LBRACKET) && isArrayTypeAhead()) {
                 int dimensions = consumeArrayDimensions();
-                reader.consume(TokenType.DOT, "Expected '.' before class");
-                reader.consume(TokenType.CLASS, "Expected 'class'");
+                if (reader.match(TokenType.DOT)) reader.consume(TokenType.CLASS, "Expected 'class'");
                 expression = buildClassLiteral(expression.getToken(), expression, dimensions,
                         new ArrayList<>());
             } else if (reader.match(TokenType.LBRACKET)) {
@@ -302,15 +301,14 @@ public class ExpressionParser {
         return expression;
     }
 
-    private boolean isArrayClassLiteralAhead() {
+    private boolean isArrayTypeAhead() {
         int offset = 0;
         while (reader.checkAhead(offset, TokenType.LBRACKET)
                 && reader.checkAhead(offset + 1, TokenType.RBRACKET)) {
             offset += 2;
         }
-        return offset > 0
-                && reader.checkAhead(offset, TokenType.DOT)
-                && reader.checkAhead(offset + 1, TokenType.CLASS);
+        return offset > 0 && (reader.checkAhead(offset, TokenType.COLONCOLON)
+                || reader.checkAhead(offset, TokenType.DOT) && reader.checkAhead(offset + 1, TokenType.CLASS));
     }
 
     private int consumeArrayDimensions() {

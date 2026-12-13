@@ -7,13 +7,13 @@ import java.io.*;
 
 public class SwitchExpressionTest {
     
-    private JavaInterpreter interpreter;
+    private JavaSession interpreter;
     private PrintStream originalOut;
     private ByteArrayOutputStream capturedOutput;
     
     @BeforeEach
     public void setUp() {
-        interpreter = new JavaInterpreter();
+        interpreter = new JavaSession();
         originalOut = System.out;
         capturedOutput = new ByteArrayOutputStream();
         System.setOut(new PrintStream(capturedOutput));

@@ -1,0 +1,76 @@
+package cn.langlang.javanter.interpreter;
+
+import cn.langlang.javanter.annotation.AbstractAnnotationProcessor;
+import cn.langlang.javanter.ast.declaration.ImportDeclaration;
+import cn.langlang.javanter.runtime.ClassLoading;
+import cn.langlang.javanter.runtime.environment.Environment;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.util.*;
+import java.util.function.UnaryOperator;
+
+/** A source owns its import scope. Wildcards resolve individual type names through the host loader. */
+final class Imports {
+    private Imports() {}
+
+    static Environment bind(Environment globals, List<ImportDeclaration> imports,
+                            List<AbstractAnnotationProcessor> processors) {
+        Environment scope = globals.push();
+        var explicit = new HashMap<String, String>();
+        for (var declaration : imports) {
+            String name = declaration.getName();
+            if (declaration.isStatic()) {
+                int dot = name.lastIndexOf('.');
+                if (dot < 0) throw new IllegalArgumentException("Invalid static import " + name);
+                String owner = declaration.isAsterisk() ? name : name.substring(0, dot);
+                String member = declaration.isAsterisk() ? null : name.substring(dot + 1);
+                bindStatic(scope, load(owner), member);
+            } else if (declaration.isAsterisk()) {
+                scope.importPackage(name);
+            } else {
+                if (processors.stream().anyMatch(p -> p.supportsAnnotation(name))) continue;
+                String simple = name.substring(name.lastIndexOf('.') + 1);
+                var previous = explicit.putIfAbsent(simple, name);
+                if (previous != null) {
+                    if (previous.equals(name)) continue;
+                    throw new IllegalArgumentException("Import conflict between " + previous + " and " + name);
+                }
+                var script = globals.getClass(name);
+                if (script != null) scope.defineClass(simple, script);
+                else scope.define(simple, load(name), UnaryOperator.identity(), true);
+            }
+        }
+        return scope;
+    }
+
+    private static Class<?> load(String name) {
+        var type = ClassLoading.loadClassOrNull(name);
+        if (type == null) throw new IllegalArgumentException("Cannot find class: '" + name + "'");
+        return type;
+    }
+
+    private static void bindStatic(Environment scope, Class<?> owner, String member) {
+        boolean found = false;
+        for (var method : owner.getMethods()) {
+            if (Modifier.isStatic(method.getModifiers()) && (member == null || member.equals(method.getName()))) {
+                scope.defineVariable(method.getName(), new ImportedMethod(owner, method.getName()));
+                found = true;
+            }
+        }
+        for (var field : owner.getFields()) {
+            if (Modifier.isStatic(field.getModifiers()) && (member == null || member.equals(field.getName()))) {
+                scope.defineReader(field.getName(), () -> read(field));
+                found = true;
+            }
+        }
+        if (!found && member != null) throw new IllegalArgumentException("Unknown static member " + member);
+    }
+
+    private static Object read(Field field) {
+        try {
+            return field.get(null);
+        } catch (IllegalAccessException error) {
+            throw new IllegalArgumentException("Cannot read " + field, error);
+        }
+    }
+}

@@ -1,6 +1,5 @@
 package cn.langlang.javanter.annotation;
 
-import cn.langlang.javanter.interpreter.Interpreter;
 import cn.langlang.javanter.runtime.environment.Environment;
 import cn.langlang.javanter.runtime.model.ScriptClass;
 import cn.langlang.javanter.runtime.model.ScriptField;
@@ -10,22 +9,16 @@ import cn.langlang.javanter.ast.misc.Annotation;
 import java.util.*;
 
 public class ProcessingEnvironment {
-    private final Interpreter interpreter;
     private final Environment globalEnv;
     private final Map<String, ScriptClass> classes;
     private final Map<String, AbstractAnnotationProcessor> processorRegistry;
     private final List<AbstractAnnotationProcessor> orderedProcessors;
     
-    public ProcessingEnvironment(Interpreter interpreter, Environment globalEnv) {
-        this.interpreter = interpreter;
+    public ProcessingEnvironment(Environment globalEnv) {
         this.globalEnv = globalEnv;
         this.classes = new HashMap<>();
         this.processorRegistry = new HashMap<>();
         this.orderedProcessors = new ArrayList<>();
-    }
-    
-    public Interpreter getInterpreter() {
-        return interpreter;
     }
     
     public Environment getGlobalEnv() {

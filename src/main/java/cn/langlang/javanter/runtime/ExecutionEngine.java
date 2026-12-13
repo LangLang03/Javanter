@@ -21,14 +21,4 @@ public interface ExecutionEngine extends ExecutionContext {
     void initializeClass(ScriptClass scriptClass);
 
     boolean toBoolean(Object value);
-
-    /**
-     * Executes a method reference (constructor reference, static reference, bound or
-     * unbound instance reference) through the engine's single implementation, so that
-     * a reference value invoked directly and one converted to a host functional
-     * interface behave identically.
-     */
-    Object invokeMethodReference(
-            cn.langlang.javanter.ast.expression.MethodReferenceExpression methodRef,
-            java.util.List<Object> args);
 }

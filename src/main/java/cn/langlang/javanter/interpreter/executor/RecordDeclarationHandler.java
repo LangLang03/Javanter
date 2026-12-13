@@ -20,9 +20,9 @@ class RecordDeclarationHandler {
         this.interpreter = interpreter;
     }
 
-    Object handle(RecordDeclaration node) {
+    ScriptClass handle(RecordDeclaration node, TypeScope scope) {
         String name = node.getName();
-        String qualifiedName = interpreter.qualifyClassName(name);
+        String qualifiedName = scope.qualify(name);
 
         List<ScriptClass> interfaces = new ArrayList<>();
         for (Type iface : node.getImplementsInterfaces()) {
@@ -32,14 +32,7 @@ class RecordDeclarationHandler {
         ScriptClass recordClass = new ScriptClass(name, qualifiedName, Modifier.FINAL | Modifier.RECORD | node.getModifiers(),
                                                   null, interfaces, node);
 
-        if (!interpreter.isNestedRegistration()) {
-            interpreter.getGlobalEnv().defineClass(name, recordClass);
-        }
-        if (!qualifiedName.equals(name)) {
-            interpreter.getGlobalEnv().defineClass(qualifiedName, recordClass);
-        }
-        interpreter.getLoadedClasses().put(
-                interpreter.isNestedRegistration() ? qualifiedName : name, recordClass);
+        scope.register(recordClass);
 
         for (RecordDeclaration.RecordComponent component : node.getComponents()) {
             ScriptField scriptField = new ScriptField(
@@ -107,7 +100,7 @@ class RecordDeclarationHandler {
 
         generateRecordMethods(recordClass, node);
 
-        return null;
+        return recordClass;
     }
 
     private void generateRecordMethods(ScriptClass recordClass, RecordDeclaration node) {

@@ -2,8 +2,9 @@ package cn.langlang.javanter.interpreter.evaluator;
 
 import cn.langlang.javanter.ast.type.Type;
 import cn.langlang.javanter.interpreter.Interpreter;
-import cn.langlang.javanter.runtime.model.LambdaObject;
-import cn.langlang.javanter.runtime.model.MethodReferenceObject;
+import cn.langlang.javanter.runtime.ValueConversions;
+import cn.langlang.javanter.runtime.TypeConstants;
+import cn.langlang.javanter.runtime.model.ScriptFunction;
 import cn.langlang.javanter.runtime.model.RuntimeObject;
 import cn.langlang.javanter.runtime.model.ScriptClass;
 import cn.langlang.javanter.runtime.nativesupport.StandardLibrary;
@@ -46,7 +47,7 @@ public final class TypeCoercion {
         }
 
         if (value == null) {
-            if (targetType.getArrayDimensions() == 0 && typeRegistry.isPrimitiveType(typeName)) {
+            if (targetType.getArrayDimensions() == 0 && TypeConstants.isPrimitiveType(typeName)) {
                 throw new RuntimeException("Cannot cast null to primitive type '" + typeName + "'");
             }
             return null;
@@ -54,7 +55,7 @@ public final class TypeCoercion {
 
         // Lambda / method reference cast to a functional interface (including
         // intersection casts) is performed by the native bridge.
-        if (value instanceof LambdaObject || value instanceof MethodReferenceObject) {
+        if (value instanceof ScriptFunction) {
             List<Class<?>> interfaces = new ArrayList<>();
             Class<?> primary = typeRegistry.getClassLiteral(typeName);
             if (primary != null && primary.isInterface()) {
@@ -88,7 +89,7 @@ public final class TypeCoercion {
                         + "' to intersection type bound '" + bound.getName() + "'");
             }
         }
-        return typeRegistry.castValue(value, typeName);
+        return ValueConversions.coerce(value, targetType);
     }
 
     boolean isTypeCompatible(Object value, Type targetType) {
@@ -99,7 +100,7 @@ public final class TypeCoercion {
         int arrayDimensions = targetType.getArrayDimensions();
 
         if (value == null) {
-            return arrayDimensions > 0 || !typeRegistry.isPrimitiveType(typeName);
+            return arrayDimensions > 0 || !TypeConstants.isPrimitiveType(typeName);
         }
 
         if (arrayDimensions > 0) {
@@ -112,15 +113,8 @@ public final class TypeCoercion {
                     || "Object".equals(typeName) || "java.lang.Object".equals(typeName);
         }
 
-        if (typeRegistry.isPrimitiveType(typeName)) {
+        if (TypeConstants.isPrimitiveType(typeName)) {
             return isPrimitiveCompatible(value, typeName);
-        }
-
-        if (typeRegistry.isWrapperType(typeName)) {
-            Class<?> wrapperClass = typeRegistry.getClassLiteral(typeName);
-            if (wrapperClass != null && wrapperClass.isInstance(value)) {
-                return true;
-            }
         }
 
         if (value instanceof RuntimeObject) {
@@ -152,7 +146,7 @@ public final class TypeCoercion {
         if (componentTypeName == null) {
             return false;
         }
-        if (typeRegistry.isPrimitiveType(componentTypeName)) {
+        if (TypeConstants.isPrimitiveType(componentTypeName)) {
             return true;
         }
         if (typeRegistry.getClassLiteral(componentTypeName) != null) {

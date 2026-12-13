@@ -1,17 +1,17 @@
 package cn.langlang.javanter;
 
-import cn.langlang.javanter.api.JavaInterpreter;
-import cn.langlang.javanter.analyzer.StaticAnalyzer;
+import cn.langlang.javanter.api.JavaSession;
+import cn.langlang.javanter.analyzer.Analysis;
 import org.junit.jupiter.api.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 public class EnumTest {
     
-    private JavaInterpreter interpreter;
+    private JavaSession interpreter;
     
     @BeforeEach
     public void setUp() {
-        interpreter = new JavaInterpreter();
+        interpreter = new JavaSession();
     }
     
     @Test
@@ -303,7 +303,7 @@ public class EnumTest {
             "        System.out.println(c);" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertFalse(result.hasErrors());
     }
     
@@ -319,7 +319,7 @@ public class EnumTest {
             "        System.out.println(days.length);" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertFalse(result.hasErrors());
     }
 }

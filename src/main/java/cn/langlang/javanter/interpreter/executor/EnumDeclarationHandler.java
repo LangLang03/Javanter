@@ -23,9 +23,9 @@ class EnumDeclarationHandler {
         this.interpreter = interpreter;
     }
 
-    Object handle(EnumDeclaration node) {
+    ScriptClass handle(EnumDeclaration node, TypeScope scope) {
         String name = node.getName();
-        String qualifiedName = interpreter.qualifyClassName(name);
+        String qualifiedName = scope.qualify(name);
 
         List<ScriptClass> interfaces = new ArrayList<>();
         for (Type iface : node.getInterfaces()) {
@@ -35,14 +35,7 @@ class EnumDeclarationHandler {
         ScriptEnum scriptEnum = new ScriptEnum(name, qualifiedName, node.getModifiers(),
                                                   interfaces, node);
 
-        if (!interpreter.isNestedRegistration()) {
-            interpreter.getGlobalEnv().defineClass(name, scriptEnum);
-        }
-        if (!qualifiedName.equals(name)) {
-            interpreter.getGlobalEnv().defineClass(qualifiedName, scriptEnum);
-        }
-        interpreter.getLoadedClasses().put(
-                interpreter.isNestedRegistration() ? qualifiedName : name, scriptEnum);
+        scope.register(scriptEnum);
 
         for (FieldDeclaration field : node.getFields()) {
             ScriptField scriptField = new ScriptField(
@@ -85,6 +78,8 @@ class EnumDeclarationHandler {
                 ClassDeclaration anonClass = constant.getAnonymousClass();
                 constantClass = new ScriptClass(name + "$" + constant.getName(), name + "$" + constant.getName(),
                     0, scriptEnum, new ArrayList<>(), anonClass);
+                constantClass.setEnvironment(scope.symbols());
+                constantClass.setSourceName(scope.file());
 
                 for (FieldDeclaration field : anonClass.getFields()) {
                     ScriptField scriptField = new ScriptField(
@@ -106,40 +101,20 @@ class EnumDeclarationHandler {
             enumObj.setField(ScriptEnum.NAME_FIELD, constant.getName());
             enumObj.setField(ScriptEnum.ORDINAL_FIELD, ordinal);
 
-            for (ScriptField field : scriptEnum.getFields().values()) {
-                if (!field.isStatic()) {
-                    Object value = null;
-                    if (field.getInitializer() != null) {
-                        value = field.getInitializer().accept(interpreter.getExpressionEvaluator());
-                    }
-                    enumObj.setField(field.getName(), value);
-                }
-            }
-
-            if (!constant.getArguments().isEmpty()) {
-                List<Object> args = new ArrayList<>();
-                for (cn.langlang.javanter.ast.expression.Expression arg : constant.getArguments()) {
-                    args.add(arg.accept(interpreter.getExpressionEvaluator()));
-                }
-                ScriptMethod constructor = interpreter.findConstructor(scriptEnum, args);
-                if (constructor != null) {
-                    interpreter.invokeMethod(enumObj, constructor, args);
-                }
-            } else if (!scriptEnum.getConstructors().isEmpty()) {
-                ScriptMethod defaultConstructor = interpreter.findConstructor(scriptEnum, new ArrayList<>());
-                if (defaultConstructor != null) {
-                    interpreter.invokeMethod(enumObj, defaultConstructor, new ArrayList<>());
-                }
-            }
+            List<Object> args = constant.getArguments().stream().map(interpreter::evaluateExpression).toList();
+            interpreter.initializeInstanceMembers(scriptEnum, enumObj);
+            var constructor = interpreter.findConstructor(scriptEnum, args);
+            if (constructor != null) interpreter.invokeMethod(enumObj, constructor, args);
+            if (constantClass != scriptEnum) interpreter.initializeInstanceMembers(constantClass, enumObj);
 
             scriptEnum.addConstant(constant.getName(), enumObj, ordinal);
-            interpreter.getGlobalEnv().defineVariable(constant.getName(), enumObj);
+            scope.symbols().defineVariable(constant.getName(), enumObj);
             ordinal++;
         }
 
         generateEnumMethods(scriptEnum);
 
-        return null;
+        return scriptEnum;
     }
 
     private void generateEnumMethods(ScriptEnum scriptEnum) {

@@ -6,11 +6,11 @@ import static org.junit.jupiter.api.Assertions.*;
 
 public class AnonymousClassTest {
     
-    private JavaInterpreter interpreter;
+    private JavaSession interpreter;
     
     @BeforeEach
     public void setUp() {
-        interpreter = new JavaInterpreter();
+        interpreter = new JavaSession();
     }
     
     @Test

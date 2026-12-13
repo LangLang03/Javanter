@@ -7,7 +7,6 @@ import cn.langlang.javanter.ast.expression.Expression;
 import cn.langlang.javanter.interpreter.Interpreter;
 import java.util.function.Function;
 import cn.langlang.javanter.runtime.model.*;
-import cn.langlang.javanter.runtime.nativesupport.StandardLibrary;
 import cn.langlang.javanter.runtime.nativesupport.TypeRegistry;
 import java.util.*;
 
@@ -85,17 +84,7 @@ class FieldAccessEvaluator {
                         "' from class '" + scriptClass.getName() + "'");
                 }
                 AccessController.checkFieldAccess(field, scriptClass, interpreter.getCurrentEnv());
-                // Reading a static field must trigger class initialization first.
-                interpreter.initializeClass(scriptClass);
-                String varName = scriptClass.staticFieldKey(node.getFieldName());
-                if (interpreter.getCurrentEnv().hasVariable(varName)) {
-                    return interpreter.getCurrentEnv().getVariable(varName);
-                }
-                if (interpreter.getGlobalEnv().hasVariable(varName)) {
-                    return interpreter.getGlobalEnv().getVariable(varName);
-                }
-                return cn.langlang.javanter.runtime.TypeConstants.getDefaultValue(
-                        field.getType() != null ? field.getType().getName() : null);
+                return readStatic(scriptClass, field);
             }
 
             // Nested type accessed through its enclosing type: `Outer.Inner`.
@@ -106,10 +95,6 @@ class FieldAccessEvaluator {
             }
             if (nested != null) {
                 return nested;
-            }
-
-            if (interpreter.getCurrentEnv().hasVariable(node.getFieldName())) {
-                return interpreter.getCurrentEnv().getVariable(node.getFieldName());
             }
         }
 
@@ -140,7 +125,7 @@ class FieldAccessEvaluator {
                         + obj.getScriptClass().getName() + "'");
             }
             AccessController.checkFieldAccess(field, obj.getScriptClass(), interpreter.getCurrentEnv());
-            return obj.getField(node.getFieldName());
+            return field.isStatic() ? readStatic(obj.getScriptClass(), field) : obj.getField(node.getFieldName());
         }
 
         if (target != null && target.getClass().isArray()) {
@@ -150,16 +135,18 @@ class FieldAccessEvaluator {
             }
         }
 
-        if (target instanceof StandardLibrary.SystemHolder) {
-            return ((StandardLibrary.SystemHolder) target).getField(node.getFieldName());
-        }
-
         if (target == null) {
             throw new NullPointerException("Cannot read field '" + node.getFieldName()
                     + "' because the target is null");
         }
 
         return interpreter.getStdLib().getField(target, node.getFieldName());
+    }
+
+    private Object readStatic(ScriptClass type, ScriptField field) {
+        var owner = field.getDeclaringClass() == null ? type : field.getDeclaringClass();
+        interpreter.initializeClass(owner);
+        return owner.staticValue(field.getName());
     }
 
     /** Finds a public field (including inherited ones), or returns {@code null}. */

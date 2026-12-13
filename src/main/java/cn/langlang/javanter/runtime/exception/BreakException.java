@@ -1,6 +1,6 @@
 package cn.langlang.javanter.runtime.exception;
 
-public class BreakException extends RuntimeException {
+public final class BreakException extends ControlFlow {
     private final String label;
     
     public BreakException(String label) {

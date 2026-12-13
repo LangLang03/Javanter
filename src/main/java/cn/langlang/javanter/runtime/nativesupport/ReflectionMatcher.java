@@ -1,303 +1,165 @@
 package cn.langlang.javanter.runtime.nativesupport;
 
-import cn.langlang.javanter.runtime.model.LambdaObject;
-import cn.langlang.javanter.runtime.model.MethodReferenceObject;
+import cn.langlang.javanter.runtime.TypeConverter;
+import cn.langlang.javanter.runtime.model.ScriptFunction;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Executable;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.*;
-import java.util.function.BiFunction;
 
-/**
- * Overload resolution for host (reflection) calls.
- *
- * <p>Extracted from {@code ReflectionInvoker}, which had grown to combine argument
- * conversion, the actual reflective invocation and the candidate selection/scoring
- * rules. Keeping selection separate makes it testable and makes {@code
- * ReflectionInvoker} about "invoke exactly this member".</p>
- */
+/** Runtime overload resolution. Only the method index is shared between sessions. */
 public final class ReflectionMatcher {
     private ReflectionMatcher() {}
 
-    public static Method findBestMatch(Class<?> targetClass, String methodName,
-                                        List<Object> args) {
-        return findBestMatch(targetClass, methodName, args, false);
-    }
+    private enum Kind { ANY, STATIC, INSTANCE }
+    private static final int INCOMPATIBLE = -1;
+    private static final List<Class<?>> NUMERIC = List.of(byte.class, short.class, int.class, long.class,
+            float.class, double.class);
 
-    public static Method findBestMatch(Class<?> targetClass, String methodName,
-                                       List<Object> args,
-                                       BiFunction<Object, Class<?>, Object> specialConverter) {
-        return findBestMatch(targetClass, methodName, args, false, specialConverter);
-    }
-
-    /**
-     * Finds the best matching method, optionally including non-public declared methods
-     * (needed to reach private/protected methods from script code).
-     */
-    public static Method findBestMatch(Class<?> targetClass, String methodName,
-                                       List<Object> args, boolean includeNonPublic) {
-        return findBestMatch(targetClass, methodName, args, includeNonPublic, null);
-    }
-
-    public static Method findBestMatch(Class<?> targetClass, String methodName,
-                                       List<Object> args, boolean includeNonPublic,
-                                       BiFunction<Object, Class<?>, Object> specialConverter) {
-        List<Method> candidates = new ArrayList<>();
-        List<Object> effectiveArgs = args != null ? args : List.of();
-
-        for (Method method : targetClass.getMethods()) {
-            if (method.getName().equals(methodName)
-                    && isCompatible(method.getParameterTypes(), method.isVarArgs(), effectiveArgs,
-                            specialConverter)) {
-                candidates.add(method);
-            }
-        }
-
-        if (includeNonPublic) {
-            Set<String> seen = new LinkedHashSet<>();
-            for (Method candidate : candidates) {
-                seen.add(signatureKey(candidate));
-            }
-            Class<?> current = targetClass;
-            while (current != null) {
-                for (Method method : current.getDeclaredMethods()) {
-                    if (method.isBridge() || method.isSynthetic()) {
-                        continue;
-                    }
-                    if (!method.getName().equals(methodName)) {
-                        continue;
-                    }
-                    if (!isCompatible(method.getParameterTypes(), method.isVarArgs(), effectiveArgs,
-                            specialConverter)) {
-                        continue;
-                    }
-                    if (seen.add(signatureKey(method))) {
-                        candidates.add(method);
-                    }
-                }
-                current = current.getSuperclass();
-            }
-        }
-
-        if (candidates.isEmpty()) {
-            return null;
-        }
-
-        if (candidates.size() == 1) {
-            return candidates.get(0);
-        }
-
-        return selectMostSpecific(candidates, effectiveArgs);
-    }
-
-    private static String signatureKey(Method method) {
-        StringBuilder key = new StringBuilder(method.getName()).append('(');
-        for (Class<?> parameterType : method.getParameterTypes()) {
-            key.append(parameterType.getName()).append(',');
-        }
-        return key.append(')').toString();
-    }
-
-    public static Constructor<?> findBestConstructor(Class<?> targetClass, List<Object> args) {
-        return findBestConstructor(targetClass, args, null);
-    }
-
-    public static Constructor<?> findBestConstructor(Class<?> targetClass, List<Object> args,
-                                                     BiFunction<Object, Class<?>, Object> specialConverter) {
-        List<Constructor<?>> candidates = new ArrayList<>();
-        List<Object> effectiveArgs = args != null ? args : List.of();
-
-        for (Constructor<?> constructor : targetClass.getConstructors()) {
-            if (isCompatible(constructor.getParameterTypes(), constructor.isVarArgs(), effectiveArgs,
-                    specialConverter)) {
-                candidates.add(constructor);
-            }
-        }
-
-        if (candidates.isEmpty()) {
-            for (Constructor<?> constructor : targetClass.getDeclaredConstructors()) {
-                if (isCompatible(constructor.getParameterTypes(), constructor.isVarArgs(), effectiveArgs,
-                        specialConverter)) {
-                    candidates.add(constructor);
+    // ClassValue preserves class-loader identity and lets a closed host loader be reclaimed.
+    private static final ClassValue<Map<String, List<Method>>> METHODS = new ClassValue<>() {
+        @Override protected Map<String, List<Method>> computeValue(Class<?> type) {
+            var names = new HashMap<String, List<Method>>();
+            for (var method : type.getMethods()) add(names, method);
+            for (var owner = type; owner != null; owner = owner.getSuperclass()) {
+                for (var method : owner.getDeclaredMethods()) {
+                    if (!Modifier.isPublic(method.getModifiers())) add(names, method);
                 }
             }
+            names.replaceAll((name, methods) -> {
+                methods.sort(Comparator.comparing(Method::toString));
+                return List.copyOf(methods);
+            });
+            return Map.copyOf(names);
         }
 
-        if (candidates.isEmpty()) {
-            return null;
+        private void add(Map<String, List<Method>> names, Method method) {
+            // Public bridges can be the only visible implementation (e.g. StringBuilder.charAt).
+            if (Modifier.isPublic(method.getModifiers()) || !method.isSynthetic()) {
+                names.computeIfAbsent(method.getName(), key -> new ArrayList<>()).add(method);
+            }
         }
+    };
 
-        if (candidates.size() == 1) {
-            return candidates.get(0);
-        }
-
-        return selectMostSpecificConstructor(candidates, effectiveArgs);
+    public static Method findBestMatch(Class<?> type, String name, List<Object> args) {
+        return findBestMatch(type, name, args, false);
     }
 
-    /**
-     * Checks that every supplied argument can be converted to the corresponding
-     * parameter type (not merely that the counts agree).
-     */
-    private static boolean isCompatible(Class<?>[] paramTypes, boolean isVarArgs,
-                                         List<Object> args,
-                                         BiFunction<Object, Class<?>, Object> specialConverter) {
-        if (isVarArgs) {
-            int fixedParams = paramTypes.length - 1;
-            if (args.size() < fixedParams) {
-                return false;
+    public static Method findBestMatch(Class<?> type, String name, List<Object> args, boolean nonPublic) {
+        return match(type, name, args, nonPublic, false, Kind.ANY);
+    }
+
+    static Method findStatic(Class<?> type, String name, List<Object> args) {
+        return match(type, name, args, true, true, Kind.STATIC);
+    }
+
+    static Method findInstance(Class<?> type, String name, List<Object> args) {
+        return match(type, name, args, true, true, Kind.INSTANCE);
+    }
+
+    private static Method match(Class<?> type, String name, List<Object> args, boolean nonPublic,
+                                boolean callbacks, Kind kind) {
+        var selection = new Selection<Method>(args, callbacks);
+        for (var method : METHODS.get(type).getOrDefault(name, List.of())) {
+            int flags = method.getModifiers();
+            if (!nonPublic && !Modifier.isPublic(flags)) continue;
+            if (kind != Kind.ANY && Modifier.isStatic(flags) != (kind == Kind.STATIC)) continue;
+            selection.consider(method);
+        }
+        return selection.best;
+    }
+
+    public static Constructor<?> findBestConstructor(Class<?> type, List<Object> args) {
+        return findBestConstructor(type, args, false);
+    }
+
+    static Constructor<?> findBestConstructor(Class<?> type, List<Object> args, boolean callbacks) {
+        var selection = new Selection<Constructor<?>>(args, callbacks);
+        var constructors = type.getDeclaredConstructors();
+        Arrays.sort(constructors, Comparator.comparing(Constructor::toString));
+        for (var constructor : constructors) selection.consider(constructor);
+        return selection.best;
+    }
+
+    /** Prefer fixed arity, then the least conversion cost. Signature order resolves unrelated ties. */
+    private static final class Selection<T extends Executable> {
+        private final List<Object> args;
+        private final boolean callbacks;
+        private T best;
+        private int bestCost = Integer.MAX_VALUE;
+
+        Selection(List<Object> args, boolean callbacks) {
+            this.args = args == null ? List.of() : args;
+            this.callbacks = callbacks;
+        }
+
+        void consider(T member) {
+            var types = member.getParameterTypes();
+            int fixed = types.length - (member.isVarArgs() ? 1 : 0);
+            if (args.size() < fixed || !member.isVarArgs() && args.size() != fixed) return;
+            int cost = 0;
+            for (int i = 0; i < fixed; i++) {
+                int next = conversion(args.get(i), types[i], callbacks);
+                if (next == INCOMPATIBLE) return;
+                cost += next;
             }
-            Class<?> varArgType = paramTypes[fixedParams].getComponentType();
-            // An explicit array in the varargs slot (also accepts Object[]/List that
-            // can be converted to the declared array type).
-            if (args.size() == paramTypes.length) {
-                Object candidate = args.get(fixedParams);
-                if (candidate != null && (candidate.getClass().isArray() || candidate instanceof List)) {
-                    for (int i = 0; i < fixedParams; i++) {
-                        if (!isConvertible(args.get(i), paramTypes[i], specialConverter)) {
-                            return false;
-                        }
+            if (member.isVarArgs()) {
+                Class<?> array = types[fixed];
+                if (args.size() == types.length && array.isInstance(args.get(fixed))) {
+                    cost += 1;
+                } else {
+                    cost += 100 * (args.size() + 1);
+                    for (int i = fixed; i < args.size(); i++) {
+                        Object value = args.get(i);
+                        int next = conversion(value, array.getComponentType(), callbacks);
+                        if (next == INCOMPATIBLE && args.size() == types.length) next = conversion(value, array, callbacks);
+                        if (next == INCOMPATIBLE) return;
+                        cost += next;
                     }
-                    return true;
                 }
             }
-            for (int i = 0; i < fixedParams; i++) {
-                if (!isConvertible(args.get(i), paramTypes[i], specialConverter)) {
-                    return false;
-                }
-            }
-            for (int i = fixedParams; i < args.size(); i++) {
-                if (!isConvertible(args.get(i), varArgType, specialConverter)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        if (paramTypes.length != args.size()) {
-            return false;
-        }
-        for (int i = 0; i < paramTypes.length; i++) {
-            if (!isConvertible(args.get(i), paramTypes[i], specialConverter)) {
-                return false;
+            if (cost < bestCost || cost == bestCost && preferred(member, best)) {
+                bestCost = cost;
+                best = member;
             }
         }
-        return true;
     }
 
-    private static boolean isConvertible(Object value, Class<?> targetType,
-                                         BiFunction<Object, Class<?>, Object> specialConverter) {
-        if (value == null) {
-            // null is acceptable for reference types; primitives get their default.
-            return true;
-        }
-        if (targetType.isPrimitive()) {
-            if (targetType == boolean.class) {
-                return value instanceof Boolean;
+    private static boolean preferred(Executable candidate, Executable current) {
+        if (candidate.isSynthetic() != current.isSynthetic()) return !candidate.isSynthetic();
+        var a = candidate.getParameterTypes();
+        var b = current.getParameterTypes();
+        if (a.length == b.length) {
+            boolean narrower = false;
+            boolean wider = false;
+            for (int i = 0; i < a.length; i++) {
+                if (a[i] == b[i]) continue;
+                narrower |= b[i].isAssignableFrom(a[i]);
+                wider |= a[i].isAssignableFrom(b[i]);
             }
-            if (targetType == char.class) {
-                return value instanceof Character || value instanceof Number
-                        || (value instanceof String && ((String) value).length() == 1);
-            }
-            return value instanceof Number || value instanceof Character;
+            if (narrower != wider) return narrower;
         }
-        if (targetType.isArray()) {
-            return value instanceof List || value.getClass().isArray()
-                    || targetType.isInstance(value);
+        if (candidate.getDeclaringClass() != current.getDeclaringClass()) {
+            if (current.getDeclaringClass().isAssignableFrom(candidate.getDeclaringClass())) return true;
+            if (candidate.getDeclaringClass().isAssignableFrom(current.getDeclaringClass())) return false;
         }
-        if (targetType.isInstance(value)) {
-            return true;
-        }
-        if (specialConverter != null && targetType.isInterface()
-                && (value instanceof LambdaObject || value instanceof MethodReferenceObject)) {
-            return true;
-        }
-        if (Number.class.isAssignableFrom(targetType) && value instanceof Number) {
-            return true;
-        }
-        // CharSequence-style leniency: String to Appendable/CharSequence etc.
-        if (targetType.isAssignableFrom(String.class) && value instanceof String) {
-            return true;
-        }
-        return false;
+        return candidate.toString().compareTo(current.toString()) < 0;
     }
 
-    private static Method selectMostSpecific(List<Method> candidates, List<Object> args) {
-        Method best = candidates.get(0);
-        int bestScore = computeMatchScore(best, args);
-
-        for (int i = 1; i < candidates.size(); i++) {
-            Method candidate = candidates.get(i);
-            int score = computeMatchScore(candidate, args);
-            if (score > bestScore) {
-                best = candidate;
-                bestScore = score;
-            }
-        }
-
-        return best;
-    }
-
-    private static Constructor<?> selectMostSpecificConstructor(List<Constructor<?>> candidates,
-                                                                 List<Object> args) {
-        Constructor<?> best = candidates.get(0);
-        int bestScore = computeConstructorMatchScore(best, args);
-
-        for (int i = 1; i < candidates.size(); i++) {
-            Constructor<?> candidate = candidates.get(i);
-            int score = computeConstructorMatchScore(candidate, args);
-            if (score > bestScore) {
-                best = candidate;
-                bestScore = score;
-            }
-        }
-
-        return best;
-    }
-
-    private static int computeMatchScore(Method method, List<Object> args) {
-        return computeMatchScore(method.getParameterTypes(), method.isVarArgs(), args);
-    }
-
-    private static int computeConstructorMatchScore(Constructor<?> constructor, List<Object> args) {
-        return computeMatchScore(constructor.getParameterTypes(), constructor.isVarArgs(), args);
-    }
-
-    private static int computeMatchScore(Class<?>[] paramTypes, boolean isVarArgs, List<Object> args) {
-        int score = 0;
-        int fixedParams = isVarArgs ? paramTypes.length - 1 : paramTypes.length;
-
-        for (int i = 0; i < fixedParams && i < args.size(); i++) {
-            score += scoreArgument(args.get(i), paramTypes[i]);
-        }
-
-        if (isVarArgs && args.size() >= fixedParams) {
-            Class<?> varArgType = paramTypes[fixedParams].getComponentType();
-            for (int i = fixedParams; i < args.size(); i++) {
-                score += scoreArgument(args.get(i), varArgType);
-            }
-        }
-
-        return score;
-    }
-
-    private static int scoreArgument(Object arg, Class<?> paramType) {
-        if (arg == null) {
-            return 1;
-        }
-        if (paramType.isInstance(arg)) {
-            return 10;
-        }
-        // A Character argument matches char exactly; other primitive targets are only
-        // widening candidates. Without the preference, overload resolution could pick
-        // Character.isDigit(int) over Character.isDigit(char).
-        if (paramType == char.class && arg instanceof Character) {
-            return 9;
-        }
-        if (paramType.isPrimitive() && arg instanceof Number) {
-            return 5;
-        }
-        if (paramType.isPrimitive() && arg instanceof Character) {
-            return 5;
-        }
-        return 1;
+    private static int conversion(Object value, Class<?> type, boolean callbacks) {
+        if (value == null) return type.isPrimitive() ? INCOMPATIBLE : 0;
+        if (type == value.getClass()) return 0;
+        if (TypeConverter.wrap(type) == value.getClass()) return 1;
+        if (callbacks && value instanceof ScriptFunction && LambdaSupport.isFunctional(type)) return 2;
+        if (type.isInstance(value)) return type == Object.class ? 15 : 10;
+        if (type.isArray() && (value instanceof List<?> || value.getClass().isArray())) return 20;
+        if (type == char.class && (value instanceof Number || value instanceof String s && s.length() == 1)) return 25;
+        if (!(value instanceof Number || value instanceof Character && type.isPrimitive())) return INCOMPATIBLE;
+        int target = NUMERIC.indexOf(TypeConverter.unwrap(type));
+        if (target < 0) return INCOMPATIBLE;
+        int source = value instanceof Character ? 1 : NUMERIC.indexOf(TypeConverter.unwrap(value.getClass()));
+        if (source < 0 || source > target || value instanceof Character && target < 2) return 30;
+        return 2 + target - source;
     }
 }

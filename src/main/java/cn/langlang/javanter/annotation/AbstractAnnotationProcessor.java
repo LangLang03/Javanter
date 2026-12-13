@@ -1,9 +1,8 @@
 package cn.langlang.javanter.annotation;
 
-import cn.langlang.javanter.ast.declaration.TypeDeclaration;
 import java.util.*;
 
-public abstract class AbstractAnnotationProcessor implements AnnotationProcessor {
+public abstract class AbstractAnnotationProcessor {
     
     private final String name;
     private final String packageName;
@@ -78,11 +77,5 @@ public abstract class AbstractAnnotationProcessor implements AnnotationProcessor
     
     public ProcessingEnvironment getProcessingEnvironment(ProcessingContext context) {
         return context.getProcessingEnvironment();
-    }
-
-    @Override
-    @Deprecated
-    public void process(Set<? extends TypeDeclaration> annotations,
-                        ProcessingEnvironment processingEnv) {
     }
 }

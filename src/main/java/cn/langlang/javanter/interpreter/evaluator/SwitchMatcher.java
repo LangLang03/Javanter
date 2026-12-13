@@ -6,7 +6,13 @@ import cn.langlang.javanter.ast.misc.Pattern;
 import cn.langlang.javanter.interpreter.Interpreter;
 import cn.langlang.javanter.runtime.environment.Environment;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
+import cn.langlang.javanter.ast.expression.SwitchExpression;
+import cn.langlang.javanter.ast.statement.Statement;
+import cn.langlang.javanter.ast.statement.SwitchStatement;
+import cn.langlang.javanter.runtime.exception.BreakException;
+import cn.langlang.javanter.runtime.exception.YieldException;
 import java.util.Objects;
 import java.util.function.Function;
 
@@ -46,6 +52,68 @@ public final class SwitchMatcher {
         this.interpreter = interpreter;
         this.patternMatcher = new PatternMatcher(interpreter, typeCoercion);
         this.evaluator = evaluator;
+    }
+
+    private record Selection(int index, Map<String, Object> bindings) {}
+
+    private <T> Selection select(Object value, List<T> cases, Function<T, List<CaseLabel>> labels) {
+        int fallback = -1;
+        for (int i = 0; i < cases.size(); i++) {
+            for (var label : labels.apply(cases.get(i))) {
+                if (value != null && label.isDefault()) {
+                    if (fallback < 0) fallback = i;
+                    continue;
+                }
+                var match = match(label, value);
+                if (match.isMatched()) return new Selection(i, match.getBindings());
+            }
+        }
+        if (value == null) throw new NullPointerException("Cannot switch on a null value");
+        return new Selection(fallback, Map.of());
+    }
+
+    private Environment scope(Selection selected) {
+        var scope = interpreter.getCurrentEnv().push();
+        selected.bindings().forEach(scope::defineVariable);
+        return scope;
+    }
+
+    public Object execute(SwitchStatement node) {
+        var cases = node.getCases();
+        var selected = select(evaluator.apply(node.getExpression()), cases, c -> List.of(c.getLabel()));
+        if (selected.index() < 0) return null;
+        return interpreter.inScope(scope(selected), () -> {
+            try {
+                for (int i = selected.index(); i < cases.size(); i++) {
+                    var group = cases.get(i);
+                    group.getStatements().forEach(interpreter::executeStatement);
+                    if (group.isArrow()) break;
+                }
+            } catch (BreakException jump) {
+                if (jump.getLabel() != null) throw jump;
+            }
+            return null;
+        });
+    }
+
+    Object evaluate(SwitchExpression node) {
+        Object value = evaluator.apply(node.getSelector());
+        var cases = node.getCases();
+        var selected = select(value, cases, SwitchExpression.SwitchCase::getLabels);
+        if (selected.index() < 0) throw new IllegalArgumentException("No matching case for switch expression value: " + value);
+        return interpreter.inScope(scope(selected), () -> {
+            try {
+                for (int i = selected.index(); i < cases.size(); i++) {
+                    var group = cases.get(i);
+                    if (group.getBody() instanceof Expression result) return evaluator.apply(result);
+                    if (group.getBody() instanceof Statement statement) interpreter.executeStatement(statement);
+                    if (group.isArrow()) break;
+                }
+            } catch (YieldException result) {
+                return result.getValue();
+            }
+            throw new IllegalStateException("switch expression completed without yielding a value");
+        });
     }
 
     public MatchResult match(CaseLabel label, Object selector) {
@@ -108,46 +176,13 @@ public final class SwitchMatcher {
         if (guard == null) {
             return true;
         }
-        Environment previous = interpreter.getCurrentEnv();
-        Environment scope = previous.push();
-        interpreter.setCurrentEnv(scope);
-        try {
-            if (bindings != null) {
-                for (Map.Entry<String, Object> entry : bindings.entrySet()) {
-                    scope.defineVariable(entry.getKey(), entry.getValue());
-                }
-            }
-            return interpreter.toBoolean(evaluator.apply(guard));
-        } finally {
-            interpreter.setCurrentEnv(previous);
-        }
+        Environment scope = interpreter.getCurrentEnv().push();
+        if (bindings != null) bindings.forEach(scope::defineVariable);
+        return interpreter.inScope(scope, () -> interpreter.toBoolean(evaluator.apply(guard)));
     }
 
-    /** Constant-label matching, shared by statements and expressions. */
+    /** Constant labels use the same numeric promotion as equality expressions. */
     public boolean matchConstant(Object value, Object caseValue) {
-        if (value == null && caseValue == null) {
-            return true;
-        }
-        if (value == null || caseValue == null) {
-            return false;
-        }
-        if (value instanceof String && caseValue instanceof String) {
-            return value.equals(caseValue);
-        }
-        // Java allows char/int constants to be compared in either direction
-        // (`switch (int) { case 'a': }` and `switch (char) { case 97: }`).
-        if (value instanceof Character && caseValue instanceof Number) {
-            return (int) (char) (Character) value == ((Number) caseValue).intValue();
-        }
-        if (value instanceof Number && caseValue instanceof Character) {
-            return ((Number) value).intValue() == (int) (char) (Character) caseValue;
-        }
-        if (value instanceof Number && caseValue instanceof Number) {
-            return Operators.compare(value, caseValue) == 0;
-        }
-        if (value instanceof Character && caseValue instanceof Character) {
-            return value.equals(caseValue);
-        }
-        return Objects.equals(value, caseValue);
+        return Operators.equal(value, caseValue);
     }
 }

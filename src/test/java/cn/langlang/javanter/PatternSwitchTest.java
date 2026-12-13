@@ -1,6 +1,6 @@
 package cn.langlang.javanter;
 
-import cn.langlang.javanter.api.JavaInterpreter;
+import cn.langlang.javanter.api.JavaSession;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,13 +18,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class PatternSwitchTest {
 
-    private JavaInterpreter interpreter;
+    private JavaSession interpreter;
     private ByteArrayOutputStream output;
     private PrintStream originalOut;
 
     @BeforeEach
     public void setUp() {
-        interpreter = new JavaInterpreter();
+        interpreter = new JavaSession();
         output = new ByteArrayOutputStream();
         originalOut = System.out;
         System.setOut(new PrintStream(output));

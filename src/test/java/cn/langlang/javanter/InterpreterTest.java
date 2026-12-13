@@ -1,20 +1,20 @@
 package cn.langlang.javanter;
 
 import cn.langlang.javanter.api.*;
-import cn.langlang.javanter.runtime.model.ScriptField;
+import cn.langlang.javanter.api.Input;
 import org.junit.jupiter.api.*;
 import static org.junit.jupiter.api.Assertions.*;
 import java.io.*;
 
 public class InterpreterTest {
 
-    private JavaInterpreter interpreter;
+    private JavaSession interpreter;
     private ByteArrayOutputStream outputStream;
     private PrintStream originalOut;
 
     @BeforeEach
     public void setUp() {
-        interpreter = new JavaInterpreter();
+        interpreter = new JavaSession();
         outputStream = new ByteArrayOutputStream();
         originalOut = System.out;
         System.setOut(new PrintStream(outputStream));
@@ -370,52 +370,37 @@ public class InterpreterTest {
 
     @Test
     public void testExecuteScriptWithVariables() {
-        JavaInterpreter interpreter = new JavaInterpreter();
+        JavaSession interpreter = new JavaSession();
 
         java.util.Map<String, Object> context = new java.util.HashMap<>();
         context.put("name", "AAA");
         context.put("count", 10);
 
-        ScriptResult result = interpreter.executeScript(
+        Execution result = interpreter.snippet(
             "name = \"BBB\"; count = count + 1;",
             context
         );
 
-        assertTrue(result.isSuccess());
-        assertEquals("BBB", result.get("name"));
-        assertEquals(11, result.get("count"));
+        assertNotNull(result);
+        assertEquals("BBB", result.variable("name", String.class));
+        assertEquals(11, result.variable("count", Integer.class));
     }
 
     @Test
-    public void testExecuteScriptWithScriptFields() {
-        JavaInterpreter interpreter = new JavaInterpreter();
+    public void testExecuteScriptWithTypedInputs() {
+        var values = java.util.Map.of("name", Input.typed(String.class, "AAA"), "count", Input.typed(int.class, 10));
+        Execution result = interpreter.snippet("name = \"BBB\"; count = count + 1;", values);
 
-        java.util.List<ScriptField> fields = new java.util.ArrayList<>();
-        fields.add(new ScriptField("name", 0,
-            new cn.langlang.javanter.ast.type.Type(null, "String", null, 0, null), null, null));
-        fields.add(new ScriptField("count", 0,
-            new cn.langlang.javanter.ast.type.Type(null, "int", null, 0, null), null, null));
-
-        java.util.Map<String, Object> values = new java.util.HashMap<>();
-        values.put("name", "AAA");
-        values.put("count", 10);
-
-        ScriptResult result = interpreter.executeScript(
-            "name = \"BBB\"; count = count + 1;",
-            fields,
-            values
-        );
-
-        assertTrue(result.isSuccess());
-        assertEquals("BBB", result.get("name"));
-        assertEquals(11, result.get("count"));
+        assertNotNull(result);
+        assertEquals("BBB", result.variable("name", String.class));
+        assertEquals(11, result.variable("count", Integer.class));
     }
 
     @Test
     public void testExecuteBlock() {
-        JavaInterpreter interpreter = new JavaInterpreter();
+        JavaSession interpreter = new JavaSession();
 
-        interpreter.executeBlock("int a = 10; int b = 20; System.out.println(a + b);");
+        interpreter.snippet("int a = 10; int b = 20; System.out.println(a + b);");
     }
 
     @Test
@@ -424,14 +409,14 @@ public class InterpreterTest {
         context.put("x", 10);
         context.put("y", 20);
 
-        ScriptResult result = JavaInterpreter.run("int sum = x + y; System.out.println(sum);", context);
+        Execution result = new JavaSession().snippet("int sum = x + y; System.out.println(sum);", context);
 
-        assertTrue(result.isSuccess());
+        assertEquals(30, result.variable("sum", Integer.class));
     }
 
     @Test
     public void testStaticEvalMethod() {
-        JavaInterpreter interpreter = new JavaInterpreter();
+        JavaSession interpreter = new JavaSession();
         interpreter.execute("System.out.println(10 + 20);");
     }
 }

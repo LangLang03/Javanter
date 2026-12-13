@@ -244,7 +244,7 @@ final class ScriptMemberReflector {
     private Object readScriptField(ScriptField scriptField, List<Object> args) {
         if (scriptField.isStatic()) {
             interpreter.initializeClass(scriptField.getDeclaringClass());
-            return interpreter.getGlobalEnv().getVariable(staticFieldKey(scriptField));
+            return scriptField.getDeclaringClass().staticValue(scriptField.getName());
         }
         Object receiver = args.isEmpty() ? null : args.get(0);
         if (!(receiver instanceof RuntimeObject)) {
@@ -259,7 +259,7 @@ final class ScriptMemberReflector {
         value = coerceFieldValue(value, scriptField.getType());
         if (scriptField.isStatic()) {
             interpreter.initializeClass(scriptField.getDeclaringClass());
-            interpreter.getGlobalEnv().defineVariable(staticFieldKey(scriptField), value);
+            scriptField.getDeclaringClass().putStaticFieldValue(scriptField.getName(), value);
             return;
         }
         Object receiver = args.isEmpty() ? null : args.get(0);
@@ -286,11 +286,6 @@ final class ScriptMemberReflector {
         return targetClass == null ? value : TypeConverter.convertToType(value, targetClass);
     }
 
-    private String staticFieldKey(ScriptField scriptField) {
-        ScriptClass declaringClass = scriptField.getDeclaringClass();
-        String className = declaringClass != null ? declaringClass.getName() : "";
-        return className + "." + scriptField.getName();
-    }
     private Object resolveTypeValue(cn.langlang.javanter.ast.type.Type type) {
         return ReflectionSupport.resolveTypeValue(interpreter, type);
     }

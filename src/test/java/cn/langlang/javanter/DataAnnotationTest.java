@@ -8,12 +8,12 @@ import java.io.*;
 
 public class DataAnnotationTest {
     
-    private JavaInterpreter interpreter;
+    private JavaSession interpreter;
     
     @BeforeEach
     public void setUp() {
-        interpreter = new JavaInterpreter();
-        interpreter.enableLombokStyleAnnotations();
+        interpreter = new JavaSession();
+        interpreter.withDataAnnotations();
     }
     
     @Test

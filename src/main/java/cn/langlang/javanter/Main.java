@@ -1,225 +1,139 @@
 package cn.langlang.javanter;
 
-import cn.langlang.javanter.api.JavaInterpreter;
+import cn.langlang.javanter.api.JavaSession;
+import cn.langlang.javanter.api.Program;
+import cn.langlang.javanter.api.Source;
 import cn.langlang.javanter.runtime.exception.InterpreterException;
-import cn.langlang.javanter.analyzer.StaticAnalyzer;
-import cn.langlang.javanter.runtime.model.ScriptClass;
 import java.io.*;
-import java.nio.file.*;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 
-/**
- * Main entry point for the JavaInterpreter command-line interface.
- * This class provides a CLI wrapper around the JavaInterpreter API,
- * allowing users to execute Java source code files directly from the command line.
- *
- * <p>Supported command-line options:</p>
- * <ul>
- *   <li>{@code -lint} - Perform static analysis only without execution</li>
- *   <li>{@code -cp <path>} - Additional classpath for imports</li>
- *   <li>{@code -main <class>} - Explicitly specify the main class name</li>
- *   <li>{@code -v, --version} - Display version information</li>
- *   <li>{@code -h, --help} - Show help message</li>
- * </ul>
- *
- * <p>Usage examples:</p>
- * <pre>
- *   java Main MyScript.java
- *   java Main -lint MyScript.java
- *   java Main -cp /path/to/libs MyScript.java
- * </pre>
- *
- * @author Javanter Development Team
- * @version 1.0
- */
-public class Main {
-    /** Current version of the JavaInterpreter */
-    private static final String VERSION = "1.0";
+/** CLI adapter. Only the process entry point terminates the JVM. */
+public final class Main {
+    private static final String HELP = """
+            Usage: javanter [options] FILE.java... [-- ARG...]
+              --main CLASS    Select an entry point by class name
+              --lint          Analyze each file without running it
+              --class-path P  Add directories or JARs to the host class path
+              --help          Show this help
+              --version       Show version""";
 
-    /**
-     * Usage message displayed when the program is invoked without arguments
-     * or with the -h/--help flag.
-     */
-    private static final String USAGE =
-        "Usage: java -jar Javanter.jar [options] <file.java>...\n" +
-        "Options:\n" +
-        "  -exec <file>  Add a script file to execute (same as a positional file)\n" +
-        "  -lint         Static analysis only (no execution)\n" +
-        "  -cp <path>    Additional classpath for imports (repeatable; " +
-        System.getProperty("path.separator") + "-separated)\n" +
-        "  -main <class> Specify main class name\n" +
-        "  -v, --version Show version\n" +
-        "  -h, --help    Show this help\n" +
-        "Note: Static analysis is always performed before execution.\n" +
-        "First file is treated as main if it contains main method.";
+    private Main() {}
 
-    /**
-     * Main entry point for the JavaInterpreter CLI.
-     *
-     * <p>This method processes command-line arguments, loads and analyzes Java source files,
-     * and executes the main method of the specified script. The execution flow is:</p>
-     * <ol>
-     *   <li>Parse command-line arguments</li>
-     *   <li>Validate input files exist</li>
-     *   <li>Create a JavaInterpreter instance</li>
-     *   <li>Run static analysis on all source files</li>
-     *   <li>If not lint-only mode, load and execute the code</li>
-     *   <li>Invoke the main method and print the result</li>
-     * </ol>
-     *
-     * @param args Command-line arguments controlling program behavior
-     * @throws Exception if file I/O errors occur or execution fails
-     */
-    public static void main(String[] args) throws Exception {
-        if (args.length == 0) {
-            System.out.println(USAGE);
-            System.exit(0);
-        }
-
-        List<String> files = new ArrayList<>();
-        List<String> classpaths = new ArrayList<>();
-        String mainClass = null;
-        boolean lintOnly = false;
-
-        for (int i = 0; i < args.length; i++) {
-            String arg = args[i];
-            switch (arg) {
-                case "-h":
-                case "--help":
-                    System.out.println(USAGE);
-                    System.exit(0);
-                case "-v":
-                case "--version":
-                    System.out.println("JavaInterpreter " + VERSION);
-                    System.exit(0);
-                case "-lint":
-                    lintOnly = true;
-                    break;
-                case "-exec":
-                    if (i + 1 < args.length) {
-                        files.add(args[++i]);
-                    }
-                    break;
-                case "-cp":
-                    if (i + 1 < args.length) {
-                        classpaths.add(args[++i]);
-                    }
-                    break;
-                case "-main":
-                    if (i + 1 < args.length) {
-                        mainClass = args[++i];
-                    }
-                    break;
-                default:
-                    if (!arg.startsWith("-")) {
-                        files.add(arg);
-                    }
-                    break;
-            }
-        }
-
-        if (files.isEmpty()) {
-            System.err.println("Error: No script files specified");
-            System.out.println(USAGE);
-            System.exit(1);
-        }
-
-        for (String file : files) {
-            Path path = Paths.get(file);
-            if (!Files.exists(path)) {
-                System.err.println("Error: File not found: " + file);
-                System.exit(1);
-            }
-        }
-
-        installAdditionalClasspath(classpaths);
-
-        JavaInterpreter interpreter = new JavaInterpreter();
-        interpreter.enableLombokStyleAnnotations();
-
-        try {
-            for (String file : files) {
-                String source = new String(Files.readAllBytes(Paths.get(file)), "UTF-8").trim();
-                String fileName = new File(file).getName();
-
-                StaticAnalyzer.AnalysisResult result = interpreter.lint(source, fileName);
-                if (result.hasErrors()) {
-                    result.printReport();
-                    System.exit(1);
-                }
-                if (result.hasWarnings()) {
-                    result.printReport();
-                }
-
-                if (lintOnly) {
-                    continue;
-                }
-
-                interpreter.load(source, fileName);
-            }
-
-            if (lintOnly) {
-                System.out.println("Static analysis passed.");
-                System.exit(0);
-            }
-
-            if (mainClass != null) {
-                interpreter.setMainClassName(mainClass);
-            }
-
-            Object result = interpreter.runMain();
-            if (result != null) {
-                System.out.println("Result: " + result);
-            }
-        } catch (InterpreterException e) {
-            System.err.println(e.getFullStackTrace());
-            System.exit(1);
-        } catch (Exception e) {
-            System.err.println("Error: " + e.getMessage());
-            e.printStackTrace();
-            System.exit(1);
-        }
+    public static void main(String[] args) {
+        System.exit(run(args, System.out, System.err));
     }
 
-    /**
-     * Makes {@code -cp} actually affect host-class resolution.
-     *
-     * <p>The interpreter resolves host classes through the thread context class
-     * loader (see {@code runtime.ClassLoading}), so installing a {@link URLClassLoader}
-     * here is enough - {@code Class.forName} in the interpreter used to only see its
-     * own classpath, which made {@code -cp} a silently ignored option.</p>
-     */
-    private static void installAdditionalClasspath(List<String> classpaths) {
-        if (classpaths.isEmpty()) {
-            return;
+    static int run(String[] args, PrintStream out, PrintStream err) {
+        if (args.length == 0) {
+            out.println(HELP);
+            return 0;
         }
-        List<java.net.URL> urls = new ArrayList<>();
-        for (String entry : classpaths) {
-            for (String single : entry.split(java.io.File.pathSeparator)) {
-                if (single.isEmpty()) {
-                    continue;
-                }
-                Path path = Paths.get(single);
-                if (!Files.exists(path)) {
-                    System.err.println("Warning: classpath entry not found: " + single);
-                    continue;
-                }
-                try {
-                    urls.add(path.toUri().toURL());
-                } catch (java.net.MalformedURLException e) {
-                    System.err.println("Warning: invalid classpath entry: " + single);
-                }
+        Options options = new Options();
+        try {
+            options.parse(args);
+        } catch (IllegalArgumentException error) {
+            err.println(error.getMessage());
+            err.println(HELP);
+            return 2;
+        }
+        if (options.help || options.version) {
+            String version = Main.class.getPackage().getImplementationVersion();
+            out.println(options.help ? HELP : "Javanter " + Objects.requireNonNullElse(version, "dev"));
+            return 0;
+        }
+        Thread caller = Thread.currentThread();
+        ClassLoader previous = caller.getContextClassLoader();
+        try (var loader = options.loader(previous)) {
+            if (loader != null) caller.setContextClassLoader(loader);
+            return execute(options, out, err);
+        } catch (InterpreterException error) {
+            err.println(error.getFullStackTrace());
+        } catch (IOException | RuntimeException | AssertionError | LinkageError error) {
+            err.println("Error: " + error.getMessage());
+        } finally {
+            caller.setContextClassLoader(previous);
+        }
+        return 1;
+    }
+
+    private static int execute(Options options, PrintStream out, PrintStream err) throws IOException {
+        var session = new JavaSession().withDataAnnotations();
+        Program entry = null;
+        boolean failed = false;
+        String[] args = options.arguments.toArray(String[]::new);
+        for (Path file : options.files) {
+            var source = Source.read(file);
+            if (options.lint) {
+                var report = session.lint(source);
+                report.errors().forEach(err::println);
+                report.warnings().forEach(out::println);
+                failed |= report.hasErrors();
+            } else if (options.files.size() == 1 && options.main == null) {
+                session.execute(source, args);
+                return 0;
+            } else {
+                Program program = session.load(source);
+                if (entry == null && program.entryPoint().isPresent()) entry = program;
             }
         }
-        if (urls.isEmpty()) {
-            return;
+        if (options.lint) return failed ? 1 : 0;
+        if (options.main != null) entry = session.main(options.main);
+        if (entry == null) throw new IllegalArgumentException("No main method found");
+        entry.run(args);
+        return 0;
+    }
+
+    private static final class Options {
+        final List<Path> files = new ArrayList<>();
+        final List<Path> classpath = new ArrayList<>();
+        final List<String> arguments = new ArrayList<>();
+        String main;
+        boolean lint;
+        boolean help;
+        boolean version;
+
+        void parse(String[] args) {
+            var tokens = new ArrayDeque<>(Arrays.asList(args));
+            while (!tokens.isEmpty()) {
+                String option = tokens.remove();
+                switch (option) {
+                    case "-h", "--help" -> { help = true; return; }
+                    case "-v", "--version" -> { version = true; return; }
+                    case "--lint", "-lint" -> lint = true;
+                    case "--main", "-main" -> main = value(tokens, option);
+                    case "-exec" -> files.add(Path.of(value(tokens, option)));
+                    case "-cp", "--class-path" -> {
+                        for (String item : value(tokens, option).split(File.pathSeparator)) {
+                            if (!item.isEmpty()) classpath.add(Path.of(item));
+                        }
+                    }
+                    case "--" -> { arguments.addAll(tokens); tokens.clear(); }
+                    default -> {
+                        if (option.startsWith("-")) throw new IllegalArgumentException("Unknown option: " + option);
+                        files.add(Path.of(option));
+                    }
+                }
+            }
+            if (files.isEmpty()) throw new IllegalArgumentException("Missing source file");
         }
-        ClassLoader parent = Thread.currentThread().getContextClassLoader();
-        if (parent == null) {
-            parent = ClassLoader.getSystemClassLoader();
+
+        private String value(Deque<String> tokens, String option) {
+            if (tokens.isEmpty()) throw new IllegalArgumentException("Missing value for " + option);
+            return tokens.remove();
         }
-        java.net.URLClassLoader loader = new java.net.URLClassLoader(
-                urls.toArray(new java.net.URL[0]), parent);
-        Thread.currentThread().setContextClassLoader(loader);
+
+        URLClassLoader loader(ClassLoader parent) throws IOException {
+            if (classpath.isEmpty()) return null;
+            List<URL> urls = new ArrayList<>();
+            for (Path path : classpath) {
+                if (!Files.exists(path)) throw new FileNotFoundException("Classpath entry not found: " + path);
+                urls.add(path.toUri().toURL());
+            }
+            return new URLClassLoader(urls.toArray(URL[]::new), parent == null ? ClassLoader.getSystemClassLoader() : parent);
+        }
     }
 }

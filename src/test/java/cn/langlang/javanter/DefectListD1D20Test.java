@@ -1,10 +1,11 @@
 package cn.langlang.javanter;
 
-import cn.langlang.javanter.analyzer.StaticAnalyzer;
+import cn.langlang.javanter.analyzer.Analysis;
 import cn.langlang.javanter.annotation.AbstractAnnotationProcessor;
 import cn.langlang.javanter.annotation.ProcessingContext;
 import cn.langlang.javanter.annotation.ProcessingEnvironment;
-import cn.langlang.javanter.api.JavaInterpreter;
+import cn.langlang.javanter.api.JavaSession;
+import cn.langlang.javanter.api.Source;
 import cn.langlang.javanter.lexer.Lexer;
 import cn.langlang.javanter.lexer.Token;
 import cn.langlang.javanter.lexer.TokenType;
@@ -25,14 +26,14 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Regression tests for the confirmed defect list D1–D20. */
 public class DefectListD1D20Test {
 
-    private JavaInterpreter interpreter;
+    private JavaSession interpreter;
     private ByteArrayOutputStream output;
     private PrintStream originalOut;
 
     @BeforeEach
     public void setUp() {
-        interpreter = new JavaInterpreter();
-        interpreter.enableLombokStyleAnnotations();
+        interpreter = new JavaSession();
+        interpreter.withDataAnnotations();
         output = new ByteArrayOutputStream();
         originalOut = System.out;
         System.setOut(new PrintStream(output));
@@ -56,14 +57,14 @@ public class DefectListD1D20Test {
 
     @Test
     public void importedHostClassResolvesInAllTypePositions() {
-        interpreter.execute("import cn.langlang.javanter.api.JavaInterpreter;"
+        interpreter.execute("import cn.langlang.javanter.api.JavaSession;"
                 + "public class T { public static void main(String[] args) {"
-                + " JavaInterpreter in = new JavaInterpreter();"
-                + " System.out.println(JavaInterpreter.class.getSimpleName());"
+                + " JavaSession in = new JavaSession();"
+                + " System.out.println(JavaSession.class.getSimpleName());"
                 + " Object o = in;"
-                + " System.out.println(o instanceof JavaInterpreter);"
+                + " System.out.println(o instanceof JavaSession);"
                 + "} }");
-        assertEquals("JavaInterpreter\ntrue", out());
+        assertEquals("JavaSession\ntrue", out());
     }
 
     @Test
@@ -74,19 +75,19 @@ public class DefectListD1D20Test {
 
     @Test
     public void lintChecksNewClassLiteralAndInstanceOfTypes() {
-        String good = "import cn.langlang.javanter.api.JavaInterpreter;"
+        String good = "import cn.langlang.javanter.api.JavaSession;"
                 + "public class T { public static void main(String[] a) {"
-                + " JavaInterpreter in = new JavaInterpreter();"
-                + " System.out.println(JavaInterpreter.class.getSimpleName());"
-                + " System.out.println(in instanceof JavaInterpreter); } }";
-        assertFalse(interpreter.lint(good, "T.java").hasErrors());
+                + " JavaSession in = new JavaSession();"
+                + " System.out.println(JavaSession.class.getSimpleName());"
+                + " System.out.println(in instanceof JavaSession); } }";
+        assertFalse(interpreter.lint(new Source("T.java", good)).hasErrors());
 
         String bad = "public class T { public static void main(String[] a) {"
                 + " NoSuchType t = new NoSuchType();"
                 + " System.out.println(t instanceof AlsoMissing); } }";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(bad, "T.java");
+        Analysis result = interpreter.lint(new Source("T.java", bad));
         assertTrue(result.hasErrors());
-        String report = String.valueOf(result.getErrors());
+        String report = String.valueOf(result.errors());
         assertTrue(report.contains("NoSuchType"));
         assertTrue(report.contains("AlsoMissing"));
     }
@@ -99,12 +100,11 @@ public class DefectListD1D20Test {
         assertNotNull(ClassLoading.resolveCommonClass("ArrayList"));
         assertNull(ClassLoading.resolveCommonClass("DefinitelyNotAClass"));
         // No third hard-coded list: importing and using a java.text class lints clean.
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(
-                "import java.text.SimpleDateFormat;"
+        Analysis result = interpreter.lint(new Source("T.java", "import java.text.SimpleDateFormat;"
                         + "public class T { public static void main(String[] a) {"
                         + " SimpleDateFormat f = new SimpleDateFormat(\"x\");"
-                        + " System.out.println(f); } }", "T.java");
-        assertFalse(result.hasErrors(), String.valueOf(result.getErrors()));
+                        + " System.out.println(f); } }"));
+        assertFalse(result.hasErrors(), String.valueOf(result.errors()));
     }
 
     // ---------------------------------------------------------------- D4/D5
@@ -141,22 +141,21 @@ public class DefectListD1D20Test {
 
     @Test
     public void mainClassIsTheFirstClassWithAMainMethod() {
-        interpreter.load("class A { } class B { public static void main(String[] args) {"
-                + " System.out.println(\"B-ran\"); } }", "Multi.java");
-        interpreter.runMain();
+        interpreter.load(new Source("Multi.java", "class A { } class B { public static void main(String[] args) {"
+                + " System.out.println(\"B-ran\"); } }")).run();
         assertEquals("B-ran", out());
     }
 
     @Test
     public void executeScriptReturnsDeclaredVariables() {
-        JavaInterpreter local = new JavaInterpreter();
-        var result = local.executeScript("int x = 1; int y = 2; int sum = x + y;",
+        JavaSession local = new JavaSession();
+        var result = local.snippet("int x = 1; int y = 2; int sum = x + y;",
                 Collections.emptyMap());
-        assertTrue(result.isSuccess());
-        assertTrue(result.getVariables().containsKey("x"));
-        assertTrue(result.getVariables().containsKey("y"));
-        assertTrue(result.getVariables().containsKey("sum"));
-        assertEquals(3, result.getVariables().get("sum"));
+        assertNotNull(result);
+        assertTrue(result.variables().containsKey("x"));
+        assertTrue(result.variables().containsKey("y"));
+        assertTrue(result.variables().containsKey("sum"));
+        assertEquals(3, result.variables().get("sum"));
     }
 
     // ---------------------------------------------------------------- D9/D10/D11
@@ -197,7 +196,7 @@ public class DefectListD1D20Test {
     @Test
     public void repeatableAnnotationsAreAllProcessed() {
         AtomicInteger processed = new AtomicInteger();
-        interpreter.addAnnotationProcessor(new AbstractAnnotationProcessor(
+        interpreter.processor(new AbstractAnnotationProcessor(
                 "Counter", "test", Set.of("Tag"), Set.of(ProcessingContext.TYPE)) {
             @Override
             public void process(ProcessingContext context) {
@@ -232,25 +231,21 @@ public class DefectListD1D20Test {
 
     @Test
     public void lintReportsUnknownUnqualifiedMethods() {
-        StaticAnalyzer.AnalysisResult unknown = interpreter.lint(
-                "public class T { public static void main(String[] a) { missingMethod(); } }",
-                "T.java");
+        Analysis unknown = interpreter.lint(new Source("T.java", "public class T { public static void main(String[] a) { missingMethod(); } }"));
         assertTrue(unknown.hasErrors());
 
-        StaticAnalyzer.AnalysisResult inherited = interpreter.lint(
-                "public class T extends Base {"
+        Analysis inherited = interpreter.lint(new Source("T.java", "public class T extends Base {"
                         + " public static void main(String[] a) { helper(); } }"
-                        + " class Base { static void helper() { } }", "T.java");
-        assertFalse(inherited.hasErrors(), String.valueOf(inherited.getErrors()));
+                        + " class Base { static void helper() { } }"));
+        assertFalse(inherited.hasErrors(), String.valueOf(inherited.errors()));
     }
 
     @Test
     public void lintAcceptsColonFallThroughVariables() {
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(
-                "public class T { public static void main(String[] a) {"
+        Analysis result = interpreter.lint(new Source("T.java", "public class T { public static void main(String[] a) {"
                         + " int k = 1;"
                         + " switch (k) { case 1: int y = 10; System.out.println(y);"
-                        + " case 2: System.out.println(y); default: break; } } }", "T.java");
-        assertFalse(result.hasErrors(), String.valueOf(result.getErrors()));
+                        + " case 2: System.out.println(y); default: break; } } }"));
+        assertFalse(result.hasErrors(), String.valueOf(result.errors()));
     }
 }

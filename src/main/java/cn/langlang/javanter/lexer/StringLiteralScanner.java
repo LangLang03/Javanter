@@ -18,7 +18,9 @@ final class StringLiteralScanner {
 
     /** Scans either a {@code "..."} string or a {@code """..."""} text block. */
     void scanStringLiteral() {
-        if (lexer.match('"') && lexer.match('"')) {
+        if (lexer.peek() == '"' && lexer.peekNext() == '"') {
+            lexer.advance();
+            lexer.advance();
             scanTextBlock();
         } else {
             scanString();
@@ -53,13 +55,13 @@ final class StringLiteralScanner {
                     uEnd++;
                 }
                 if (uEnd + 4 > input.length()) {
-                    throw new Lexer.LexerException("Invalid unicode escape sequence");
+                    throw unicodeError(input, runStart);
                 }
                 int value = 0;
                 for (int k = 0; k < 4; k++) {
                     int digit = Character.digit(input.charAt(uEnd + k), 16);
                     if (digit < 0) {
-                        throw new Lexer.LexerException("Invalid unicode escape sequence");
+                        throw unicodeError(input, runStart);
                     }
                     value = value * 16 + digit;
                 }
@@ -72,6 +74,12 @@ final class StringLiteralScanner {
             }
         }
         return out.toString();
+    }
+
+    private static Lexer.LexerException unicodeError(String input, int index) {
+        int line = 1;
+        for (int i = 0; i < index; i++) if (input.charAt(i) == '\n') line++;
+        return new Lexer.LexerException("Invalid unicode escape sequence", line, index - input.lastIndexOf('\n', index));
     }
 
     void scanString() {
@@ -92,7 +100,7 @@ final class StringLiteralScanner {
             }
         }
         if (lexer.isAtEnd()) {
-            throw new Lexer.LexerException("Unterminated string at line " + lexer.line);
+            throw lexer.error("Unterminated string");
         }
         lexer.advance();
         lexer.addToken(TokenType.STRING_LITERAL, value.toString());
@@ -113,7 +121,7 @@ final class StringLiteralScanner {
         
         while (true) {
             if (lexer.isAtEnd()) {
-                throw new Lexer.LexerException("Unterminated text block at line " + lexer.line);
+                throw lexer.error("Unterminated text block");
             }
             
             char c = lexer.peek();
@@ -225,6 +233,7 @@ final class StringLiteralScanner {
     }
     
     void scanChar() {
+        if (lexer.isAtEnd()) throw lexer.error("Unterminated character literal");
         char value;
         if (lexer.peek() == '\\') {
             lexer.advance();
@@ -233,7 +242,7 @@ final class StringLiteralScanner {
             value = lexer.advance();
         }
         if (lexer.peek() != '\'') {
-            throw new Lexer.LexerException("Unterminated character literal at line " + lexer.line);
+            throw lexer.error("Unterminated character literal");
         }
         lexer.advance();
         lexer.addToken(TokenType.CHAR_LITERAL, value);
@@ -260,6 +269,7 @@ final class StringLiteralScanner {
      * @throws LexerException if an invalid escape sequence is encountered
      */
     char scanEscapeSequence() {
+        if (lexer.isAtEnd()) throw lexer.error("Unterminated escape sequence");
         char c = lexer.advance();
         switch (c) {
             case 'b': return '\b';
@@ -277,7 +287,7 @@ final class StringLiteralScanner {
             case 'u':
                 return scanUnicodeEscape();
             default:
-                throw new Lexer.LexerException("Invalid escape sequence: \\" + c + " at line " + lexer.line);
+                throw lexer.error("Invalid escape sequence: \\" + c);
         }
     }
     
@@ -299,7 +309,7 @@ final class StringLiteralScanner {
         for (int i = 0; i < 4; i++) {
             char c = lexer.advance();
             if (!lexer.isHexDigit(c)) {
-                throw new Lexer.LexerException("Invalid unicode escape sequence at line " + lexer.line);
+                throw lexer.error("Invalid unicode escape sequence");
             }
             value = value * 16 + lexer.hexValue(c);
         }

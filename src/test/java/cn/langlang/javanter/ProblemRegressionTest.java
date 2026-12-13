@@ -1,6 +1,6 @@
 package cn.langlang.javanter;
 
-import cn.langlang.javanter.api.JavaInterpreter;
+import cn.langlang.javanter.api.JavaSession;
 import cn.langlang.javanter.runtime.environment.Environment;
 import cn.langlang.javanter.runtime.model.RuntimeObject;
 import cn.langlang.javanter.runtime.model.ScriptClass;
@@ -19,14 +19,14 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 public class ProblemRegressionTest {
 
-    private JavaInterpreter interpreter;
+    private JavaSession interpreter;
     private ByteArrayOutputStream outputStream;
     private PrintStream originalOut;
 
     @BeforeEach
     public void setUp() {
-        interpreter = new JavaInterpreter();
-        interpreter.enableLombokStyleAnnotations();
+        interpreter = new JavaSession();
+        interpreter.withDataAnnotations();
         outputStream = new ByteArrayOutputStream();
         originalOut = System.out;
         System.setOut(new PrintStream(outputStream));
@@ -400,7 +400,7 @@ public class ProblemRegressionTest {
             + "@Data @Getter class P { private String name; }";
         interpreter.execute(source);
         assertEquals("x", getOutput());
-        ScriptClass scriptClass = interpreter.getClass("P");
+        ScriptClass scriptClass = interpreter.type("P");
         assertNotNull(scriptClass);
         assertEquals(1, scriptClass.getMethods("getName").size(),
             "getter must be registered exactly once");
@@ -448,17 +448,16 @@ public class ProblemRegressionTest {
         interpreter.load("class Person { private String name;"
             + "  public Person(String n) { this.name = n; }"
             + "  public String getName() { return name; } }");
-        Object person = interpreter.newInstance("Person", "John");
+        var person = interpreter.construct("Person", "John");
         assertNotNull(person);
-        assertEquals("John", interpreter.invokeMethod(person, "getName"));
+        assertEquals("John", person.invokeMethod("getName"));
     }
 
     @Test
     public void testRuntimeObjectInvokeMethodWithNullArgs() {
-        Environment env = interpreter.getGlobalEnvironment();
-        ScriptClass service = env.registerClass("Service");
+        ScriptClass service = interpreter.registerClass("Service");
         ScriptClassBuilder.registerMethod(service, "ping", (target, args) -> "pong");
-        Object instance = interpreter.newInstance("Service");
+        Object instance = interpreter.construct("Service");
         assertTrue(instance instanceof RuntimeObject);
         RuntimeObject runtimeObject = (RuntimeObject) instance;
         assertEquals("pong", runtimeObject.invokeMethod("ping", (List<Object>) null));

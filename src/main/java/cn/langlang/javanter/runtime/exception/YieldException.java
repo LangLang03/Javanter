@@ -1,10 +1,9 @@
 package cn.langlang.javanter.runtime.exception;
 
-public class YieldException extends RuntimeException {
+public final class YieldException extends ControlFlow {
     private final Object value;
     
     public YieldException(Object value) {
-        super("Yield with value: " + value);
         this.value = value;
     }
     

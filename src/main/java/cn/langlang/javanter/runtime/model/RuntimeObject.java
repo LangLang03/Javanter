@@ -3,51 +3,26 @@ package cn.langlang.javanter.runtime.model;
 import cn.langlang.javanter.runtime.ExecutionContext;
 import java.util.*;
 
-/**
- * Represents an instance of a class during interpretation.
- *
- * <p>RuntimeObject is the runtime representation of a Java object. It holds:</p>
- * <ul>
- *   <li><b>scriptClass</b> - The ScriptClass definition describing this object's structure</li>
- *   <li><b>fields</b> - A map of field names to their current values for this instance</li>
- *   <li><b>capturedVariables</b> - Variables captured from enclosing scopes for lambda/closure support</li>
- * </ul>
- *
- * <p>Thread-local interpreter reference:</p>
- * <p>The current interpreter is stored in a ThreadLocal to support
- * proper interpreter state management in multi-threaded scenarios.</p>
- *
- * <p>toString() behavior:</p>
- * <p>Returns the enum name for enum instances, or attempts to call
- * the class's toString() method. Falls back to the default
- * Object.toString() representation if no custom toString exists.</p>
- *
- * @see ScriptClass
- * @see Interpreter
- * @author Javanter Development Team
- */
+/** A script instance resolves calls through its declaring type's session. */
 public class RuntimeObject {
-    private static final ThreadLocal<ExecutionContext> currentContext = new ThreadLocal<>();
-    
     private final ScriptClass scriptClass;
     private final Map<String, Object> fields;
-    private Map<String, Object> capturedVariables;
+    private final Map<String, Object> capturedVariables;
     /** Backing host instance for script objects that extend a host class. */
     private Object hostObject;
-    
-    /** Binds the execution context for the current thread. */
-    public static void setCurrentContext(ExecutionContext context) {
-        currentContext.set(context);
-    }
-
-    public static ExecutionContext getCurrentContext() {
-        return currentContext.get();
-    }
     
     public RuntimeObject(ScriptClass scriptClass) {
         this.scriptClass = scriptClass;
         this.fields = new HashMap<>();
         this.capturedVariables = new HashMap<>();
+        // Allocation supplies defaults before even the superclass constructor can call an override.
+        for (var type = scriptClass; type != null; type = type.getSuperClass()) {
+            for (var field : type.getFields().values()) {
+                if (!field.isStatic() && !fields.containsKey(field.getName())) {
+                    fields.put(field.getName(), field.defaultValue());
+                }
+            }
+        }
     }
     
     public ScriptClass getScriptClass() { return scriptClass; }
@@ -95,7 +70,7 @@ public class RuntimeObject {
      * @throws RuntimeException if no interpreter is available or method is not found
      */
     public Object invokeMethod(String methodName, List<Object> args) {
-        ExecutionContext interpreter = currentContext.get();
+        ExecutionContext interpreter = scriptClass.context();
         if (interpreter == null) {
             throw new RuntimeException("No execution context available for method invocation");
         }
@@ -133,7 +108,7 @@ public class RuntimeObject {
             }
         }
         
-        ExecutionContext interpreter = currentContext.get();
+        ExecutionContext interpreter = scriptClass.context();
         if (interpreter != null) {
             ScriptMethod toStringMethod = scriptClass.getMethod("toString", Collections.emptyList());
             if (toStringMethod != null) {

@@ -153,7 +153,7 @@ public final class ScriptClassBuilder {
     public static Object invokeStaticMethod(ScriptClass self, String methodName,
                                             List<Object> args) {
         cn.langlang.javanter.runtime.ExecutionContext context =
-                RuntimeObject.getCurrentContext();
+                self.context();
         if (context == null) {
             throw new RuntimeException("No execution context available for static method invocation");
         }

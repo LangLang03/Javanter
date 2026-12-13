@@ -15,29 +15,19 @@ public class StatementParser {
     private final TokenReader reader;
     private final ModifierAndAnnotationParser modifierAndAnnotationParser;
     private final TypeParser typeParser;
-    private final TypeDeclarationParser typeDeclarationParser;
+    private final DeclarationParser declarations;
     private ExpressionParser expressionParser;
 
-    public StatementParser(TokenReader reader, ModifierAndAnnotationParser modifierAndAnnotationParser, TypeParser typeParser) {
+    StatementParser(TokenReader reader, ModifierAndAnnotationParser modifierAndAnnotationParser,
+                    TypeParser typeParser, DeclarationParser declarations) {
         this.reader = reader;
         this.modifierAndAnnotationParser = modifierAndAnnotationParser;
         this.typeParser = typeParser;
-        this.typeDeclarationParser = new TypeDeclarationParser(reader, modifierAndAnnotationParser, typeParser);
-        this.typeDeclarationParser.setStatementParser(this);
+        this.declarations = declarations;
     }
 
     public void setExpressionParser(ExpressionParser expressionParser) {
         this.expressionParser = expressionParser;
-        this.typeDeclarationParser.setExpressionParser(expressionParser);
-    }
-
-    /** Wires the parser used for statement bodies inside type declarations. */
-    void setTypeDeclarationStatementParser() {
-        this.typeDeclarationParser.setStatementParser(this);
-    }
-
-    private TypeDeclaration parseTypeDeclaration() {
-        return typeDeclarationParser.parseTypeDeclaration();
     }
 
     public BlockStatement parseBlock() {
@@ -161,7 +151,7 @@ public class StatementParser {
         }
 
         if (isLocalTypeDeclaration()) {
-            TypeDeclaration typeDecl = parseTypeDeclaration();
+            TypeDeclaration typeDecl = declarations.parseTypeDeclaration();
             return new LocalClassDeclarationStatement(typeDecl.getToken(), typeDecl);
         }
 

@@ -9,17 +9,10 @@ import cn.langlang.javanter.ast.type.Type;
 import cn.langlang.javanter.ast.misc.Modifier;
 import java.util.*;
 
-/**
- * Shared state and symbol-collection phase of static analysis.
- *
- * <p>Extracted from {@code StaticAnalyzer}: the analyzer had grown into a God Class
- * combining the analysis state/symbol table, the declaration pass, diagnostics and the
- * AST visitor itself. The visitor (in {@code StaticAnalyzer}) now inherits this state,
- * so it stays focused on analysis rules.</p>
- */
+/** One analysis pass owns its symbols, lexical scopes and diagnostics. */
 public abstract class AnalyzerState extends cn.langlang.javanter.ast.base.AbstractASTVisitor<Void> {
-    final List<LintError> errors;
-    final List<LintWarning> warnings;
+    final List<Diagnostic> errors;
+    final List<Diagnostic> warnings;
     String currentFileName;
     ScriptClassInfo currentClass;
     MethodInfo currentMethod;
@@ -37,22 +30,6 @@ public abstract class AnalyzerState extends cn.langlang.javanter.ast.base.Abstra
         this.classes = new HashMap<>();
         this.importedClasses = new HashSet<>();
         this.inStaticContext = false;
-    }
-
-    public List<LintError> getErrors() {
-        return errors;
-    }
-
-    public List<LintWarning> getWarnings() {
-        return warnings;
-    }
-
-    public boolean hasErrors() {
-        return !errors.isEmpty();
-    }
-
-    public void setFileName(String fileName) {
-        this.currentFileName = fileName;
     }
 
     protected void firstPass(CompilationUnit unit) {
@@ -147,7 +124,7 @@ public abstract class AnalyzerState extends cn.langlang.javanter.ast.base.Abstra
                     info.addPermittedSubclass(permitted.getName());
                 }
             } else {
-                warnings.add(new LintWarning(
+                warnings.add(new Diagnostic(Diagnostic.Severity.WARNING,
                     node.getLine(),
                     node.getColumn(),
                     currentFileName,
@@ -160,7 +137,7 @@ public abstract class AnalyzerState extends cn.langlang.javanter.ast.base.Abstra
 
         if ((node.getModifiers() & Modifier.NON_SEALED) != 0) {
             if ((node.getModifiers() & Modifier.FINAL) != 0) {
-                warnings.add(new LintWarning(
+                warnings.add(new Diagnostic(Diagnostic.Severity.WARNING,
                     node.getLine(),
                     node.getColumn(),
                     currentFileName,
@@ -192,7 +169,7 @@ public abstract class AnalyzerState extends cn.langlang.javanter.ast.base.Abstra
             int modifiers = method.getModifiers();
             if ((modifiers & Modifier.PRIVATE) != 0) {
                 if ((modifiers & Modifier.STATIC) == 0 && method.getBody() == null) {
-                    warnings.add(new LintWarning(
+                    warnings.add(new Diagnostic(Diagnostic.Severity.WARNING,
                         method.getLine(),
                         method.getColumn(),
                         currentFileName,
@@ -209,7 +186,7 @@ public abstract class AnalyzerState extends cn.langlang.javanter.ast.base.Abstra
     }
 
     protected void addError(ASTNode node, String message) {
-        errors.add(new LintError(
+        errors.add(new Diagnostic(Diagnostic.Severity.ERROR,
             node.getLine(),
             node.getColumn(),
             currentFileName,
@@ -220,7 +197,7 @@ public abstract class AnalyzerState extends cn.langlang.javanter.ast.base.Abstra
     }
 
     protected void addWarning(ASTNode node, String message) {
-        warnings.add(new LintWarning(
+        warnings.add(new Diagnostic(Diagnostic.Severity.WARNING,
             node.getLine(),
             node.getColumn(),
             currentFileName,
@@ -362,101 +339,6 @@ public abstract class AnalyzerState extends cn.langlang.javanter.ast.base.Abstra
                 return false;
         }
     }
-
-    public static class LintError {
-        private final int line;
-        private final int column;
-        private final String fileName;
-        private final String className;
-        private final String methodName;
-        private final String message;
-
-        public LintError(int line, int column, String fileName, String className, String methodName, String message) {
-            this.line = line;
-            this.column = column;
-            this.fileName = fileName;
-            this.className = className;
-            this.methodName = methodName;
-            this.message = message;
-        }
-
-        public int getLine() { return line; }
-        public int getColumn() { return column; }
-        public String getFileName() { return fileName; }
-        public String getClassName() { return className; }
-        public String getMethodName() { return methodName; }
-        public String getMessage() { return message; }
-
-        @Override
-        public String toString() {
-            StringBuilder sb = new StringBuilder();
-            if (fileName != null) {
-                sb.append(fileName).append(":");
-            }
-            sb.append(line).append(":").append(column).append(": error: ");
-            sb.append(message);
-            if (className != null) {
-                sb.append(" (in ").append(className);
-                if (methodName != null) {
-                    sb.append(".").append(methodName);
-                }
-                sb.append(")");
-            }
-            return sb.toString();
-        }
-    }
-
-    /**
-     * Represents a static analysis warning that doesn't prevent execution.
-     *
-     * <p>Warnings indicate potential issues or non-optimal code patterns
-     * that should be reviewed by the developer.</p>
-     */
-    public static class LintWarning {
-        private final int line;
-        private final int column;
-        private final String fileName;
-        private final String className;
-        private final String methodName;
-        private final String message;
-
-        public LintWarning(int line, int column, String fileName, String className, String methodName, String message) {
-            this.line = line;
-            this.column = column;
-            this.fileName = fileName;
-            this.className = className;
-            this.methodName = methodName;
-            this.message = message;
-        }
-
-        public int getLine() { return line; }
-        public int getColumn() { return column; }
-        public String getFileName() { return fileName; }
-        public String getClassName() { return className; }
-        public String getMethodName() { return methodName; }
-        public String getMessage() { return message; }
-
-        @Override
-        public String toString() {
-            StringBuilder sb = new StringBuilder();
-            if (fileName != null) {
-                sb.append(fileName).append(":");
-            }
-            sb.append(line).append(":").append(column).append(": warning: ");
-            sb.append(message);
-            return sb.toString();
-        }
-    }
-
-    /**
-     * Container for the results of static analysis.
-     *
-     * <p>Contains all errors and warnings found during analysis and provides
-     * utility methods to check analysis status and print formatted reports.</p>
-     *
-     * @see LintError
-     * @see LintWarning
-     */
 
     static class ScriptClassInfo {
         private final String name;

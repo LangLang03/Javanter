@@ -6,11 +6,11 @@ import static org.junit.jupiter.api.Assertions.*;
 
 public class ThreadSafetyModifierTest {
     
-    private JavaInterpreter interpreter;
+    private JavaSession interpreter;
     
     @BeforeEach
     public void setUp() {
-        interpreter = new JavaInterpreter();
+        interpreter = new JavaSession();
     }
     
     @Test

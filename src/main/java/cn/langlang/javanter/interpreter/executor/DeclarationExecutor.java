@@ -1,37 +1,72 @@
 package cn.langlang.javanter.interpreter.executor;
 
+import cn.langlang.javanter.annotation.AbstractAnnotationProcessor;
+import cn.langlang.javanter.annotation.ProcessingEnvironment;
 import cn.langlang.javanter.ast.base.AbstractASTVisitor;
-import cn.langlang.javanter.ast.base.ASTVisitor;
 import cn.langlang.javanter.ast.declaration.*;
 import cn.langlang.javanter.ast.misc.Annotation;
-import cn.langlang.javanter.ast.misc.EnumConstant;
-import cn.langlang.javanter.ast.statement.BlockStatement;
-import cn.langlang.javanter.ast.statement.LocalVariableDeclaration;
-import cn.langlang.javanter.ast.type.Type;
-import cn.langlang.javanter.ast.type.TypeParameter;
-import cn.langlang.javanter.interpreter.Interpreter;
 import cn.langlang.javanter.ast.misc.Modifier;
-import cn.langlang.javanter.runtime.TypeConstants;
+import cn.langlang.javanter.ast.type.Type;
+import cn.langlang.javanter.interpreter.Interpreter;
 import cn.langlang.javanter.runtime.environment.Environment;
 import cn.langlang.javanter.runtime.model.*;
-import cn.langlang.javanter.runtime.generics.*;
 import java.util.*;
 
-public class DeclarationExecutor extends AbstractASTVisitor<Object> {
+/** One declaration pass per source or enclosing type. Publication happens after validation. */
+public final class DeclarationExecutor extends AbstractASTVisitor<ScriptClass> {
     private final Interpreter interpreter;
-    private final EnumDeclarationHandler enumHandler;
-    private final RecordDeclarationHandler recordHandler;
+    private final TypeScope scope;
+    private final List<AbstractAnnotationProcessor> processors;
+    private final GenericSignatures signatures = new GenericSignatures();
 
-    public DeclarationExecutor(Interpreter interpreter) {
+    private DeclarationExecutor(Interpreter interpreter, TypeScope scope, List<AbstractAnnotationProcessor> processors) {
         this.interpreter = interpreter;
-        this.enumHandler = new EnumDeclarationHandler(interpreter);
-        this.recordHandler = new RecordDeclarationHandler(interpreter);
+        this.scope = scope;
+        this.processors = processors;
+    }
+
+    public static Map<String, ScriptClass> declare(Interpreter engine, Environment symbols, String file,
+            String pkg, List<TypeDeclaration> types, List<AbstractAnnotationProcessor> processors) {
+        var scope = new TypeScope(symbols, file, pkg, null, new LinkedHashMap<>());
+        new DeclarationExecutor(engine, scope, processors).declare(types);
+        return scope.exports();
+    }
+
+    // Resolve forward references in the inheritance graph before binding members.
+    private void declare(List<TypeDeclaration> types) {
+        Map<String, TypeDeclaration> pending = new LinkedHashMap<>();
+        for (var type : types) {
+            if (pending.put(type.getName(), type) != null) {
+                throw new IllegalArgumentException("Duplicate type: " + type.getName());
+            }
+        }
+        Set<String> visiting = new HashSet<>();
+        for (var type : types) link(type, pending, visiting);
+    }
+
+    private void link(TypeDeclaration type, Map<String, TypeDeclaration> pending, Set<String> visiting) {
+        if (!pending.containsKey(type.getName())) return;
+        if (!visiting.add(type.getName())) throw new IllegalArgumentException("Cyclic inheritance: " + type.getName());
+        List<Type> parents = new ArrayList<>();
+        if (type instanceof ClassDeclaration cls) {
+            if (cls.getSuperClass() != null) parents.add(cls.getSuperClass());
+            parents.addAll(cls.getInterfaces());
+        } else if (type instanceof InterfaceDeclaration iface) parents.addAll(iface.getExtendsInterfaces());
+        else if (type instanceof EnumDeclaration enumeration) parents.addAll(enumeration.getInterfaces());
+        else if (type instanceof RecordDeclaration record) parents.addAll(record.getImplementsInterfaces());
+        for (Type parent : parents) {
+            var dependency = pending.get(parent.getName());
+            if (dependency != null) link(dependency, pending, visiting);
+        }
+        type.accept(this);
+        visiting.remove(type.getName());
+        pending.remove(type.getName());
     }
 
     @Override
-    public Object visitClassDeclaration(ClassDeclaration node) {
+    public ScriptClass visitClassDeclaration(ClassDeclaration node) {
         String name = node.getName();
-        String qualifiedName = interpreter.qualifyClassName(name);
+        String qualifiedName = scope.qualify(name);
         ScriptClass superClass = null;
 
         if (node.getSuperClass() != null) {
@@ -58,20 +93,12 @@ public class DeclarationExecutor extends AbstractASTVisitor<Object> {
 
         if (node.getTypeParameters() != null && !node.getTypeParameters().isEmpty()) {
             scriptClass.setTypeParameters(node.getTypeParameters());
-            GenericClassInfo genericInfo = createGenericClassInfo(node, scriptClass);
-            scriptClass.setGenericInfo(genericInfo);
+            scriptClass.setGenericInfo(signatures.createGenericClassInfo(node, scriptClass));
         }
 
         // Nested types are registered under their qualified name only; registering the
         // bare simple name would leak them into the global scope and collide.
-        if (!interpreter.isNestedRegistration()) {
-            interpreter.getGlobalEnv().defineClass(name, scriptClass);
-        }
-        if (!qualifiedName.equals(name)) {
-            interpreter.getGlobalEnv().defineClass(qualifiedName, scriptClass);
-        }
-        interpreter.getLoadedClasses().put(
-                interpreter.isNestedRegistration() ? qualifiedName : name, scriptClass);
+        scope.register(scriptClass);
 
         if (node.getPermittedSubtypes() != null && !node.getPermittedSubtypes().isEmpty()) {
             scriptClass.setPermittedSubtypes(node.getPermittedSubtypes());
@@ -84,7 +111,7 @@ public class DeclarationExecutor extends AbstractASTVisitor<Object> {
             scriptClass.addField(scriptField);
 
             if (scriptClass.getGenericInfo() != null) {
-                GenericType genericFieldType = createGenericType(field.getType(), scriptClass.getGenericInfo());
+                var genericFieldType = signatures.createGenericType(field.getType(), scriptClass.getGenericInfo());
                 scriptClass.getGenericInfo().registerGenericField(field.getName(), genericFieldType);
             }
         }
@@ -102,7 +129,7 @@ public class DeclarationExecutor extends AbstractASTVisitor<Object> {
 
             if (method.getTypeParameters() != null && !method.getTypeParameters().isEmpty()) {
                 scriptMethod.setTypeParameters(method.getTypeParameters());
-                GenericMethodInfo genericMethodInfo = createGenericMethodInfo(method, scriptMethod, scriptClass);
+                scriptMethod.setGenericInfo(signatures.createGenericMethodInfo(method, scriptMethod, scriptClass));
             }
 
             scriptClass.addMethod(scriptMethod);
@@ -127,7 +154,7 @@ public class DeclarationExecutor extends AbstractASTVisitor<Object> {
             }
         }
 
-        registerNestedTypes(scriptClass, qualifiedName, node.getNestedTypes());
+        nested(scriptClass, node.getNestedTypes());
 
         processAnnotations(node, scriptClass);
 
@@ -136,190 +163,33 @@ public class DeclarationExecutor extends AbstractASTVisitor<Object> {
         }
 
         if (scriptClass.isGenericClass()) {
-            generateBridgeMethods(scriptClass);
+            signatures.generateBridgeMethods(scriptClass);
         }
 
-        return null;
+        return scriptClass;
     }
 
-    private GenericClassInfo createGenericClassInfo(ClassDeclaration node, ScriptClass scriptClass) {
-        List<TypeParameter> typeParams = node.getTypeParameters();
-
-        GenericType genericSuperClass = null;
-        if (node.getSuperClass() != null) {
-            genericSuperClass = createGenericType(node.getSuperClass(), null);
-        }
-
-        List<GenericType> genericInterfaces = new ArrayList<>();
-        for (Type iface : node.getInterfaces()) {
-            genericInterfaces.add(createGenericType(iface, null));
-        }
-
-        return new GenericClassInfo(scriptClass, typeParams, genericSuperClass, genericInterfaces);
+    private void processAnnotations(ClassDeclaration node, ScriptClass type) {
+        var environment = new ProcessingEnvironment(scope.symbols());
+        processors.forEach(environment::registerProcessor);
+        environment.invokeProcessorsForClass(node, type);
     }
 
-    private GenericMethodInfo createGenericMethodInfo(MethodDeclaration method, ScriptMethod scriptMethod,
-                                                       ScriptClass scriptClass) {
-        List<TypeParameter> typeParams = method.getTypeParameters();
-
-        GenericType genericReturnType = null;
-        if (method.getReturnType() != null) {
-            genericReturnType = createGenericType(method.getReturnType(), scriptClass.getGenericInfo());
-        }
-
-        List<GenericType> genericParamTypes = new ArrayList<>();
-        for (ParameterDeclaration param : method.getParameters()) {
-            genericParamTypes.add(createGenericType(param.getType(), scriptClass.getGenericInfo()));
-        }
-
-        GenericMethodInfo methodInfo = new GenericMethodInfo(scriptMethod, typeParams,
-            genericReturnType, genericParamTypes);
-
-        if (scriptClass.getGenericInfo() != null) {
-            scriptClass.getGenericInfo().registerGenericMethod(method.getName(), methodInfo);
-        }
-
-        return methodInfo;
-    }
-
-    private GenericType createGenericType(Type type, GenericClassInfo classInfo) {
-        if (type == null) return null;
-
-        String typeName = type.getName();
-
-        if (classInfo != null) {
-            TypeVariableImpl typeVar = classInfo.getTypeVariable(typeName);
-            if (typeVar != null) {
-                return typeVar;
-            }
-        }
-
-        if (!type.getTypeArguments().isEmpty()) {
-            List<GenericType> typeArgs = new ArrayList<>();
-            for (var typeArg : type.getTypeArguments()) {
-                typeArgs.add(createGenericTypeFromArgument(typeArg, classInfo));
-            }
-
-            Class<?> rawType = tryLoadClass(typeName);
-            if (rawType != null) {
-                return new ParameterizedTypeImpl(rawType, typeArgs);
-            }
-
-            return new ParameterizedTypeImpl(typeName, typeArgs);
-        }
-
-        Class<?> rawType = tryLoadClass(typeName);
-        if (rawType != null) {
-            return new ClassTypeImpl(rawType);
-        }
-
-        return new ClassTypeImpl(typeName);
-    }
-
-    private GenericType createGenericTypeFromArgument(cn.langlang.javanter.ast.type.TypeArgument typeArg,
-                                                       GenericClassInfo classInfo) {
-        if (typeArg == null) return new ClassTypeImpl(Object.class);
-
-        var wildcardKind = typeArg.getWildcardKind();
-
-        switch (wildcardKind) {
-            case UNBOUNDED:
-                return WildcardTypeImpl.unbounded();
-            case EXTENDS:
-                GenericType extendsBound = createGenericType(typeArg.getBoundType(), classInfo);
-                return WildcardTypeImpl.extendsBound(extendsBound);
-            case SUPER:
-                GenericType superBound = createGenericType(typeArg.getBoundType(), classInfo);
-                return WildcardTypeImpl.superBound(superBound);
-            default:
-                return createGenericType(typeArg.getType(), classInfo);
-        }
-    }
-
-    private Class<?> tryLoadClass(String typeName) {
-        Class<?> primitiveClass = TypeConstants.getPrimitiveClass(typeName);
-        if (primitiveClass != null) return primitiveClass;
-
-        Class<?> wrapperClass = TypeConstants.getWrapperClass(typeName);
-        if (wrapperClass != null) return wrapperClass;
-
-        if (typeName.equals(TypeConstants.STRING)) return String.class;
-        if (typeName.equals(TypeConstants.OBJECT)) return Object.class;
-        if (typeName.equals("Class")) return Class.class;
-
-        try {
-            return Class.forName(typeName);
-        } catch (ClassNotFoundException e) {
+    private void nested(ScriptClass owner, List<TypeDeclaration> nestedTypes) {
+        if (nestedTypes == null || nestedTypes.isEmpty()) return;
+        var nested = new DeclarationExecutor(interpreter, scope.nested(owner), processors);
+        var environment = scope.symbols().push();
+        environment.setCurrentClass(owner);
+        interpreter.inScope(environment, () -> {
+            nested.declare(nestedTypes);
             return null;
-        }
-    }
-
-    private void generateBridgeMethods(ScriptClass scriptClass) {
-        if (scriptClass.getGenericInfo() == null) return;
-
-        List<ScriptMethod> bridges = TypeErasure.generateBridgeMethods(scriptClass, scriptClass.getGenericInfo());
-        for (ScriptMethod bridge : bridges) {
-            scriptClass.addMethod(bridge);
-            scriptClass.getGenericInfo().addBridgeMethod(bridge);
-        }
-    }
-
-    private void processAnnotations(ClassDeclaration classDecl, ScriptClass scriptClass) {
-        cn.langlang.javanter.annotation.ProcessingEnvironment env =
-            new cn.langlang.javanter.annotation.ProcessingEnvironment(interpreter, interpreter.getGlobalEnv());
-
-        for (cn.langlang.javanter.annotation.AnnotationProcessor processor : interpreter.getAnnotationProcessors()) {
-            if (processor instanceof cn.langlang.javanter.annotation.AbstractAnnotationProcessor) {
-                env.registerProcessor((cn.langlang.javanter.annotation.AbstractAnnotationProcessor) processor);
-            }
-        }
-
-        env.invokeProcessorsForClass(classDecl, scriptClass);
-    }
-
-    /**
-     * Registers a nested type (class, enum, record, interface or annotation) and
-     * returns the registered {@link ScriptClass}.
-     *
-     * <p>The declaration is dispatched through the normal visitor while a nested
-     * registration prefix is active. That single mechanism keeps every declaration
-     * kind consistent: qualified naming, fields, methods, constructors, initializer
-     * blocks, generic info and nested-in-nested types all come from the regular code
-     * path instead of a parallel implementation that silently dropped enum/record/
-     * interface/annotation members.</p>
-     */
-    private ScriptClass registerNestedType(TypeDeclaration nested, String simpleName, String fullName) {
-        String enclosingQualifiedName = fullName.endsWith("." + simpleName)
-                ? fullName.substring(0, fullName.length() - simpleName.length() - 1)
-                : fullName;
-        String previousPrefix = interpreter.beginNestedRegistration(enclosingQualifiedName);
-        try {
-            nested.accept(this);
-        } finally {
-            interpreter.endNestedRegistration(previousPrefix);
-        }
-        return interpreter.getGlobalEnv().getClass(fullName);
-    }
-
-    private void registerNestedTypes(ScriptClass owner, String ownerQualifiedName,
-                                     List<TypeDeclaration> nestedTypes) {
-        if (nestedTypes == null) {
-            return;
-        }
-        for (TypeDeclaration nested : nestedTypes) {
-            ScriptClass nestedClass = registerNestedType(nested, nested.getName(),
-                    ownerQualifiedName + "." + nested.getName());
-            if (nestedClass != null) {
-                nestedClass.setEnclosingClass(owner);
-                owner.addNestedType(nestedClass);
-            }
-        }
+        });
     }
 
     @Override
-    public Object visitInterfaceDeclaration(InterfaceDeclaration node) {
+    public ScriptClass visitInterfaceDeclaration(InterfaceDeclaration node) {
         String name = node.getName();
-        String qualifiedName = interpreter.qualifyClassName(name);
+        String qualifiedName = scope.qualify(name);
 
         List<ScriptClass> extendsInterfaces = new ArrayList<>();
         for (Type iface : node.getExtendsInterfaces()) {
@@ -329,14 +199,7 @@ public class DeclarationExecutor extends AbstractASTVisitor<Object> {
         ScriptClass scriptClass = new ScriptClass(name, qualifiedName, node.getModifiers(),
                                                   null, extendsInterfaces, node);
 
-        if (!interpreter.isNestedRegistration()) {
-            interpreter.getGlobalEnv().defineClass(name, scriptClass);
-        }
-        if (!qualifiedName.equals(name)) {
-            interpreter.getGlobalEnv().defineClass(qualifiedName, scriptClass);
-        }
-        interpreter.getLoadedClasses().put(
-                interpreter.isNestedRegistration() ? qualifiedName : name, scriptClass);
+        scope.register(scriptClass);
 
         if (node.getPermittedSubtypes() != null && !node.getPermittedSubtypes().isEmpty()) {
             scriptClass.setPermittedSubtypes(node.getPermittedSubtypes());
@@ -391,32 +254,27 @@ public class DeclarationExecutor extends AbstractASTVisitor<Object> {
             }
         }
 
-        registerNestedTypes(scriptClass, qualifiedName, node.getNestedTypes());
+        nested(scriptClass, node.getNestedTypes());
 
-        return null;
+        return scriptClass;
     }
 
     @Override
-    public Object visitEnumDeclaration(EnumDeclaration node) {
-        return enumHandler.handle(node);
+    public ScriptClass visitEnumDeclaration(EnumDeclaration node) {
+        var type = new EnumDeclarationHandler(interpreter).handle(node, scope);
+        nested(type, node.getNestedTypes());
+        return type;
     }
 
     @Override
-    public Object visitAnnotationDeclaration(AnnotationDeclaration node) {
+    public ScriptClass visitAnnotationDeclaration(AnnotationDeclaration node) {
         String name = node.getName();
-        String qualifiedName = interpreter.qualifyClassName(name);
+        String qualifiedName = scope.qualify(name);
         int modifiers = node.getModifiers() | Modifier.INTERFACE | Modifier.ABSTRACT;
         ScriptClass scriptClass = new ScriptClass(name, qualifiedName, modifiers,
                                                   null, new ArrayList<>(), node);
 
-        if (!interpreter.isNestedRegistration()) {
-            interpreter.getGlobalEnv().defineClass(name, scriptClass);
-        }
-        if (!qualifiedName.equals(name)) {
-            interpreter.getGlobalEnv().defineClass(qualifiedName, scriptClass);
-        }
-        interpreter.getLoadedClasses().put(
-                interpreter.isNestedRegistration() ? qualifiedName : name, scriptClass);
+        scope.register(scriptClass);
 
         // Annotation elements are exposed as abstract accessor methods so that
         // reflection metadata over script annotations can see them.
@@ -427,56 +285,13 @@ public class DeclarationExecutor extends AbstractASTVisitor<Object> {
             scriptClass.addMethod(accessor);
         }
 
-        return null;
+        return scriptClass;
     }
 
     @Override
-    public Object visitRecordDeclaration(RecordDeclaration node) {
-        return recordHandler.handle(node);
-    }
-
-    @Override
-    public Object visitFieldDeclaration(FieldDeclaration node) {
-        return null;
-    }
-
-    @Override
-    public Object visitMethodDeclaration(MethodDeclaration node) {
-        return null;
-    }
-
-    @Override
-    public Object visitConstructorDeclaration(ConstructorDeclaration node) {
-        return null;
-    }
-
-    @Override
-    public Object visitInitializerBlock(InitializerBlock node) {
-        // Declaration-time visitor: blocks are registered by visitClassDeclaration and
-        // executed by ClassInitializer / the construction path. Executing them here
-        // would run them at load time.
-        return null;
-    }
-
-    @Override
-    public Object visitParameterDeclaration(ParameterDeclaration node) {
-        return null;
-    }
-
-    @Override
-    public Object visitLocalVariableDeclaration(LocalVariableDeclaration node) {
-        for (LocalVariableDeclaration.VariableDeclarator declarator : node.getDeclarators()) {
-            Object value = null;
-            if (declarator.getInitializer() != null) {
-                value = declarator.getInitializer().accept(interpreter.getExpressionEvaluator());
-            }
-            interpreter.getCurrentEnv().defineVariable(declarator.getName(), value);
-        }
-        return null;
-    }
-
-    @Override
-    public Object visitEnumConstant(EnumConstant node) {
-        return null;
+    public ScriptClass visitRecordDeclaration(RecordDeclaration node) {
+        var type = new RecordDeclarationHandler(interpreter).handle(node, scope);
+        nested(type, node.getNestedTypes());
+        return type;
     }
 }

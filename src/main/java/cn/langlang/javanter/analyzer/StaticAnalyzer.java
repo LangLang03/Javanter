@@ -8,52 +8,26 @@ import cn.langlang.javanter.ast.statement.*;
 import cn.langlang.javanter.ast.type.Type;
 import cn.langlang.javanter.ast.misc.Modifier;
 import cn.langlang.javanter.runtime.ClassLoading;
+import cn.langlang.javanter.parser.ParsedSource;
 import java.util.*;
 
-/**
- * Static analyzer (linter) for Java code.
- *
- * <p>This class performs static analysis on Java source code represented as an AST
- * without executing it. It detects common programming errors such as:</p>
- * <ul>
- *   <li>Unresolved symbol references</li>
- *   <li>Access to non-static members from static context</li>
- *   <li>Invalid use of {@code this} and {@code super} keywords</li>
- *   <li>Calling non-static methods from static context</li>
- *   <li>Accessing non-static fields from static context</li>
- * </ul>
- *
- * <p>Analysis is performed in two passes:</p>
- * <ol>
- *   <li><b>First pass</b> - Collects all type declarations (classes, interfaces, enums)
- *       and builds a symbol table</li>
- *   <li><b>Second pass</b> - Visits each node and validates usage against the symbol table</li>
- * </ol>
- *
- * <p>Error reporting:</p>
- * <ul>
- *   <li>Errors halt execution and must be fixed before running</li>
- *   <li>Warnings are informational but don't prevent execution</li>
- *   <li>Both include file location, class, and method context</li>
- * </ul>
- *
- * @see AnalysisResult
- * @author Javanter Development Team
- */
-public class StaticAnalyzer extends AnalyzerState {
-
-    public AnalysisResult analyze(CompilationUnit unit) {
-        errors.clear();
-        warnings.clear();
-        definedVariables.clear();
-        classes.clear();
-        importedClasses.clear();
-
-        firstPass(unit);
-        unit.accept(this);
-
-        return new AnalysisResult(errors, warnings);
+/** One visitor per source. Neither imports nor symbol tables survive an analysis. */
+public final class StaticAnalyzer extends AnalyzerState {
+    private StaticAnalyzer(String fileName) {
+        currentFileName = fileName;
     }
+
+    public static Analysis analyze(ParsedSource source, String fileName) {
+        StaticAnalyzer visitor = new StaticAnalyzer(fileName);
+        visitor.firstPass(source.unit());
+        source.unit().accept(visitor);
+        if (source instanceof ParsedSource.Snippet snippet) {
+            visitor.inStaticContext = true;
+            for (Statement statement : snippet.statements()) statement.accept(visitor);
+        }
+        return new Analysis(visitor.errors, visitor.warnings);
+    }
+
     @Override
     public Void visitCompilationUnit(CompilationUnit node) {
         for (ImportDeclaration imp : node.getImports()) {
@@ -740,41 +714,4 @@ public class StaticAnalyzer extends AnalyzerState {
         }
         return null;
     }
-
-    /**
-     * Represents a static analysis error that prevents code execution.
-     *
-     * <p>Errors include information about location and context to help
-     * developers quickly identify and fix issues.</p>
-     */
-    public static class AnalysisResult {
-        private final List<LintError> errors;
-        private final List<LintWarning> warnings;
-
-        public AnalysisResult(List<LintError> errors, List<LintWarning> warnings) {
-            this.errors = errors;
-            this.warnings = warnings;
-        }
-
-        public List<LintError> getErrors() { return errors; }
-        public List<LintWarning> getWarnings() { return warnings; }
-        public boolean hasErrors() { return !errors.isEmpty(); }
-        public boolean hasWarnings() { return !warnings.isEmpty(); }
-
-        public void printReport() {
-            for (LintError error : errors) {
-                System.err.println(error);
-            }
-            for (LintWarning warning : warnings) {
-                System.out.println(warning);
-            }
-            if (!errors.isEmpty()) {
-                System.err.println(errors.size() + " error(s), " + warnings.size() + " warning(s)");
-            } else if (!warnings.isEmpty()) {
-                System.out.println(warnings.size() + " warning(s)");
-            }
-        }
-    }
-
-
 }

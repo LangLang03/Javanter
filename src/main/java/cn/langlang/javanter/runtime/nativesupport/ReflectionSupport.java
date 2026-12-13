@@ -12,8 +12,8 @@ final class ReflectionSupport {
     private ReflectionSupport() {}
 
     static Class<? extends java.lang.annotation.Annotation> annotationClass(Object value) {
-        if (value instanceof Class) {
-            return (Class<? extends java.lang.annotation.Annotation>) value;
+        if (value instanceof Class<?> type && type.isAnnotation()) {
+            return type.asSubclass(java.lang.annotation.Annotation.class);
         }
         throw new IllegalArgumentException("Expected an annotation Class argument, got: " + value);
     }
@@ -49,7 +49,7 @@ final class ReflectionSupport {
             return dimensions == 0 ? primitive
                     : java.lang.reflect.Array.newInstance(primitive, new int[dimensions]).getClass();
         }
-        ScriptClass scriptClass = interpreter.getGlobalEnv().getClass(name);
+        ScriptClass scriptClass = interpreter.getCurrentEnv().getClass(name);
         if (scriptClass != null) {
             return scriptClass;
         }

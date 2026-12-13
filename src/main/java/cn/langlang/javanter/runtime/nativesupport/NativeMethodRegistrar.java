@@ -1,17 +1,11 @@
 package cn.langlang.javanter.runtime.nativesupport;
 
-import cn.langlang.javanter.runtime.model.LambdaObject;
-import cn.langlang.javanter.runtime.model.MethodReferenceObject;
 import java.io.*;
 import java.net.*;
 import java.util.*;
 import java.util.stream.*;
 
-/**
- * Registers the built-in native methods (String/List/Set/Map/Stream/Optional/
- * primitives/Throwable/IO/network). Pure data setup, extracted from the former
- * 1800-line {@code StandardLibrary} God Class.
- */
+/** Registers built-in handlers for host classes and interfaces. */
 class NativeMethodRegistrar {
     private final NativeMethodRegistry registry;
     private final LambdaSupport lambdaSupport;
@@ -100,26 +94,37 @@ class NativeMethodRegistrar {
         }
     }
 
+    // Host collection element types are erased. Keep unchecked writes at the interop boundary.
+    @SuppressWarnings("unchecked")
+    private static boolean add(Object target, Object value) {
+        return ((Collection<Object>) target).add(value);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Object put(Object target, Object key, Object value) {
+        return ((Map<Object, Object>) target).put(key, value);
+    }
+
     private void registerListMethods() {
         Map<String, NativeMethodRegistry.MethodHandler> listMethods = new HashMap<>();
 
         listMethods.put("get", (target, name, args) -> ((List<?>) target).get((Integer) args.get(0)));
-        listMethods.put("add", (target, name, args) -> { ((List) target).add(args.get(0)); return true; });
+        listMethods.put("add", (target, name, args) -> { return add(target, args.get(0)); });
         listMethods.put("remove", (target, name, args) -> {
             List<?> list = (List<?>) target;
             if (args.get(0) instanceof Integer) {
                 return list.remove((int) args.get(0));
             }
-            return ((List) target).remove(args.get(0));
+            return ((List<?>) target).remove(args.get(0));
         });
         listMethods.put("size", (target, name, args) -> ((List<?>) target).size());
         listMethods.put("isEmpty", (target, name, args) -> ((List<?>) target).isEmpty());
         listMethods.put("contains", (target, name, args) -> ((List<?>) target).contains(args.get(0)));
-        listMethods.put("clear", (target, name, args) -> { ((List) target).clear(); return null; });
+        listMethods.put("clear", (target, name, args) -> { ((List<?>) target).clear(); return null; });
         listMethods.put("forEach", (target, name, args) -> {
             Object consumer = args.get(0);
             for (Object elem : (List<?>) target) {
-                lambdaSupport.invokeCallable(consumer, Arrays.asList(elem));
+                lambdaSupport.apply(consumer, elem);
             }
             return null;
         });
@@ -133,9 +138,9 @@ class NativeMethodRegistrar {
     private void registerSetMethods() {
         Map<String, NativeMethodRegistry.MethodHandler> setMethods = new HashMap<>();
 
-        setMethods.put("add", (target, name, args) -> ((Set) target).add(args.get(0)));
+        setMethods.put("add", (target, name, args) -> add(target, args.get(0)));
         setMethods.put("contains", (target, name, args) -> ((Set<?>) target).contains(args.get(0)));
-        setMethods.put("remove", (target, name, args) -> ((Set) target).remove(args.get(0)));
+        setMethods.put("remove", (target, name, args) -> ((Set<?>) target).remove(args.get(0)));
         setMethods.put("size", (target, name, args) -> ((Set<?>) target).size());
         setMethods.put("isEmpty", (target, name, args) -> ((Set<?>) target).isEmpty());
 
@@ -148,7 +153,7 @@ class NativeMethodRegistrar {
         Map<String, NativeMethodRegistry.MethodHandler> mapMethods = new HashMap<>();
 
         mapMethods.put("get", (target, name, args) -> ((Map<?, ?>) target).get(args.get(0)));
-        mapMethods.put("put", (target, name, args) -> ((Map) target).put(args.get(0), args.get(1)));
+        mapMethods.put("put", (target, name, args) -> put(target, args.get(0), args.get(1)));
         mapMethods.put("containsKey", (target, name, args) -> ((Map<?, ?>) target).containsKey(args.get(0)));
         mapMethods.put("keySet", (target, name, args) -> ((Map<?, ?>) target).keySet());
         mapMethods.put("values", (target, name, args) -> ((Map<?, ?>) target).values());
@@ -165,18 +170,18 @@ class NativeMethodRegistrar {
         streamMethods.put("forEach", (target, name, args) -> {
             Object consumer = args.get(0);
             ((Stream<?>) target).forEach(elem ->
-                    lambdaSupport.invokeCallable(consumer, Arrays.asList(elem)));
+                    lambdaSupport.apply(consumer, elem));
             return null;
         });
         streamMethods.put("map", (target, name, args) -> {
             Object mapper = args.get(0);
             return ((Stream<?>) target).map(elem ->
-                    lambdaSupport.invokeCallable(mapper, Arrays.asList(elem)));
+                    lambdaSupport.apply(mapper, elem));
         });
         streamMethods.put("filter", (target, name, args) -> {
             Object predicate = args.get(0);
             return ((Stream<?>) target).filter(elem ->
-                    Boolean.TRUE.equals(lambdaSupport.invokeCallable(predicate, Arrays.asList(elem))));
+                    Boolean.TRUE.equals(lambdaSupport.apply(predicate, elem)));
         });
         streamMethods.put("collect", (target, name, args) -> {
             Object collector = args.get(0);
@@ -219,13 +224,13 @@ class NativeMethodRegistrar {
         optionalMethods.put("ifPresent", (target, name, args) -> {
             Object consumer = args.get(0);
             ((Optional<?>) target).ifPresent(elem ->
-                    lambdaSupport.invokeCallable(consumer, Arrays.asList(elem)));
+                    lambdaSupport.apply(consumer, elem));
             return null;
         });
         optionalMethods.put("map", (target, name, args) -> {
             Object mapper = args.get(0);
             return ((Optional<?>) target).map(elem ->
-                    lambdaSupport.invokeCallable(mapper, Arrays.asList(elem)));
+                    lambdaSupport.apply(mapper, elem));
         });
 
         for (Map.Entry<String, NativeMethodRegistry.MethodHandler> entry : optionalMethods.entrySet()) {

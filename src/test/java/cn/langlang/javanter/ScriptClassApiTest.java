@@ -1,6 +1,6 @@
 package cn.langlang.javanter;
 
-import cn.langlang.javanter.api.JavaInterpreter;
+import cn.langlang.javanter.api.JavaSession;
 import cn.langlang.javanter.interpreter.Interpreter;
 import cn.langlang.javanter.ast.misc.Modifier;
 import cn.langlang.javanter.runtime.environment.Environment;
@@ -18,13 +18,13 @@ import java.util.List;
 
 public class ScriptClassApiTest {
 
-    private JavaInterpreter interpreter;
+    private JavaSession interpreter;
     private Environment env;
 
     @BeforeEach
     public void setUp() {
-        interpreter = new JavaInterpreter();
-        env = interpreter.getGlobalEnvironment();
+        interpreter = new JavaSession();
+        env = new Interpreter().getGlobalEnv();
     }
 
     @Nested
@@ -359,15 +359,9 @@ public class ScriptClassApiTest {
                 (target, args) -> "instance");
         }
 
-        private void setupInterpreter() {
-            RuntimeObject.setCurrentContext(interpreter.getInterpreter());
-        }
-
         @Test
         @DisplayName("Invoke static method with varargs")
         public void testInvokeStaticMethodVarargs() {
-            setupInterpreter();
-
             Object result = ScriptClassBuilder.invokeStaticMethod(mathClass, "add", 10, 20);
 
             assertEquals(30, result);
@@ -376,8 +370,6 @@ public class ScriptClassApiTest {
         @Test
         @DisplayName("Invoke static method with list")
         public void testInvokeStaticMethodWithList() {
-            setupInterpreter();
-
             List<Object> args = Arrays.asList(5, 7);
             Object result = ScriptClassBuilder.invokeStaticMethod(mathClass, "multiply", args);
 
@@ -387,8 +379,6 @@ public class ScriptClassApiTest {
         @Test
         @DisplayName("Invoke static method with string args")
         public void testInvokeStaticMethodWithStrings() {
-            setupInterpreter();
-
             Object result = ScriptClassBuilder.invokeStaticMethod(mathClass, "concat", "Hello", "World");
 
             assertEquals("HelloWorld", result);
@@ -397,8 +387,6 @@ public class ScriptClassApiTest {
         @Test
         @DisplayName("Throw when method not found")
         public void testThrowWhenMethodNotFound() {
-            setupInterpreter();
-
             RuntimeException exception = assertThrows(RuntimeException.class, () -> {
                 ScriptClassBuilder.invokeStaticMethod(mathClass, "nonExistent", 1, 2);
             });
@@ -409,8 +397,6 @@ public class ScriptClassApiTest {
         @Test
         @DisplayName("Throw when method is not static")
         public void testThrowWhenMethodNotStatic() {
-            setupInterpreter();
-
             RuntimeException exception = assertThrows(RuntimeException.class, () -> {
                 ScriptClassBuilder.invokeStaticMethod(mathClass, "instanceMethod");
             });
@@ -421,7 +407,7 @@ public class ScriptClassApiTest {
         @Test
         @DisplayName("Throw when no execution context available")
         public void testThrowWhenNoInterpreter() {
-            RuntimeObject.setCurrentContext(null);
+            mathClass = new Environment().registerClass("Detached");
 
             RuntimeException exception = assertThrows(RuntimeException.class, () -> {
                 ScriptClassBuilder.invokeStaticMethod(mathClass, "add", 1, 2);
@@ -466,7 +452,6 @@ public class ScriptClassApiTest {
             person.setField("name", "Alice");
             person.setField("age", 25);
 
-            RuntimeObject.setCurrentContext(interpreter.getInterpreter());
         }
 
         @Test
@@ -515,7 +500,7 @@ public class ScriptClassApiTest {
         @Test
         @DisplayName("Throw when no execution context available")
         public void testThrowWhenNoInterpreter() {
-            RuntimeObject.setCurrentContext(null);
+            person = new RuntimeObject(new Environment().registerClass("Detached"));
 
             RuntimeException exception = assertThrows(RuntimeException.class, () -> {
                 person.invokeMethod("getName");
@@ -532,7 +517,6 @@ public class ScriptClassApiTest {
         @Test
         @DisplayName("Full workflow: register class, methods, create instance, invoke")
         public void testFullWorkflow() {
-            RuntimeObject.setCurrentContext(interpreter.getInterpreter());
 
             ScriptClass calculator = env.registerClass("Calculator");
             ScriptClassBuilder.registerStaticField(calculator, "PI", 3.14159);
@@ -566,7 +550,6 @@ public class ScriptClassApiTest {
         @Test
         @DisplayName("Inner class with methods")
         public void testInnerClassWithMethods() {
-            RuntimeObject.setCurrentContext(interpreter.getInterpreter());
 
             ScriptClass outer = env.registerClass("Outer");
             ScriptClassBuilder.registerStaticMethod(outer, "outerMethod",
@@ -584,7 +567,7 @@ public class ScriptClassApiTest {
         @Test
         @DisplayName("Execute script with registered class")
         public void testExecuteScriptWithRegisteredClass() {
-            ScriptClass myMath = env.registerClass("MyMath");
+            ScriptClass myMath = interpreter.registerClass("MyMath");
             ScriptClassBuilder.registerStaticMethod(myMath, "square", (target, args) -> {
                 int x = ((Number)args[0]).intValue();
                 return x * x;

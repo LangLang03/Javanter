@@ -1,13 +1,9 @@
-package cn.langlang.javanter.interpreter;
+package cn.langlang.javanter.runtime;
 
 import cn.langlang.javanter.ast.type.Type;
+import cn.langlang.javanter.runtime.model.ScriptField;
 
-/**
- * Script-to-host primitive conversion helpers.
- *
- * <p>Extracted from {@code Interpreter}: value conversion is a stateless utility and
- * does not belong to execution orchestration.</p>
- */
+/** Primitive and array conversions shared by typed storage and expression evaluation. */
 public final class ValueConversions {
     private ValueConversions() {}
 
@@ -109,11 +105,27 @@ public final class ValueConversions {
     }
     /** Coerces a field assignment value to the field's declared type. */
     public static Object coerceToField(Object value,
-                                       cn.langlang.javanter.runtime.model.ScriptField field) {
+                                       ScriptField field) {
         if (field == null) {
             return value;
         }
         return coerce(value, field.getType());
     }
 
+    /**
+     * Converts an array initializer value ({@code Object[]} from the parser) into a
+     * properly typed array matching the declared field type.
+     */
+    public static Object initialValue(Type type, Object value) {
+        if (type == null || value == null || type.getArrayDimensions() == 0) {
+            return coerce(value, type);
+        }
+        Class<?> component = TypeConstants.getPrimitiveClass(type.getName());
+        if (component == null) {
+            component = Object.class;
+        }
+        Class<?> arrayType = java.lang.reflect.Array
+                .newInstance(component, new int[type.getArrayDimensions()]).getClass();
+        return TypeConverter.convertToArray(value, arrayType);
+    }
 }

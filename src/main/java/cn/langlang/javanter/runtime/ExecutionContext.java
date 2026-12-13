@@ -1,20 +1,26 @@
 package cn.langlang.javanter.runtime;
 
+import cn.langlang.javanter.ast.expression.Expression;
+import cn.langlang.javanter.ast.statement.Statement;
+import cn.langlang.javanter.ast.type.Type;
 import cn.langlang.javanter.runtime.environment.Environment;
+import cn.langlang.javanter.runtime.exception.InterpreterException;
 import cn.langlang.javanter.runtime.model.ScriptClass;
 import cn.langlang.javanter.runtime.model.ScriptMethod;
 import java.util.List;
+import java.util.function.Supplier;
 
 public interface ExecutionContext {
     Environment getCurrentEnv();
-    void setCurrentEnv(Environment env);
     Environment getGlobalEnv();
-    ScriptClass resolveClass(cn.langlang.javanter.ast.type.Type type);
+
+    /** Restores the caller's scope even when the operation throws or transfers control. */
+    <T> T inScope(Environment scope, Supplier<T> work);
+
+    ScriptClass resolveClass(Type type);
     Object invokeMethod(Object target, ScriptMethod method, List<Object> args);
-    Object evaluateExpression(cn.langlang.javanter.ast.expression.Expression expr);
-    Object executeStatement(cn.langlang.javanter.ast.statement.Statement stmt);
-    void pushCallStack(String className, String methodName, int lineNumber);
-    void popCallStack();
-    cn.langlang.javanter.runtime.exception.InterpreterException createException(String message);
-    cn.langlang.javanter.runtime.exception.InterpreterException createException(String message, Throwable cause);
+    Object evaluateExpression(Expression expr);
+    Object executeStatement(Statement stmt);
+    InterpreterException createException(String message);
+    InterpreterException createException(String message, Throwable cause);
 }

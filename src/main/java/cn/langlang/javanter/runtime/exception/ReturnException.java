@@ -1,6 +1,6 @@
 package cn.langlang.javanter.runtime.exception;
 
-public class ReturnException extends RuntimeException {
+public final class ReturnException extends ControlFlow {
     private final Object value;
     
     public ReturnException(Object value) {

@@ -1,6 +1,6 @@
 package cn.langlang.javanter;
 
-import cn.langlang.javanter.api.JavaInterpreter;
+import cn.langlang.javanter.api.JavaSession;
 import cn.langlang.javanter.lexer.Lexer;
 import cn.langlang.javanter.lexer.Token;
 import cn.langlang.javanter.parser.Parser;
@@ -24,13 +24,13 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 public class Java17SyntaxTest {
 
-    private JavaInterpreter interpreter;
+    private JavaSession interpreter;
     private ByteArrayOutputStream outputStream;
     private PrintStream originalOut;
 
     @BeforeEach
     public void setUp() {
-        interpreter = new JavaInterpreter();
+        interpreter = new JavaSession();
         outputStream = new ByteArrayOutputStream();
         originalOut = System.out;
         System.setOut(new PrintStream(outputStream));

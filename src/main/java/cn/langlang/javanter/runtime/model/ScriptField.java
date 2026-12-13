@@ -5,6 +5,7 @@ import cn.langlang.javanter.ast.type.Type;
 import cn.langlang.javanter.ast.misc.Annotation;
 import cn.langlang.javanter.ast.misc.Modifier;
 import java.util.*;
+import cn.langlang.javanter.runtime.TypeConstants;
 
 public class ScriptField {
     private final String name;
@@ -52,6 +53,11 @@ public class ScriptField {
         return null;
     }
     
+    public Object defaultValue() {
+        if (type == null || type.getArrayDimensions() > 0 || type.getName() == null) return null;
+        return TypeConstants.getDefaultValue(type.getName());
+    }
+
     public boolean isStatic() {
         return (modifiers & Modifier.STATIC) != 0;
     }

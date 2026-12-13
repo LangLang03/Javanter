@@ -13,14 +13,7 @@ import java.lang.reflect.Constructor;
 import java.util.*;
 import java.util.function.Function;
 
-/**
- * Synthesises anonymous class instances from a {@link NewObjectExpression}.
- *
- * <p>This was extracted from {@code ExpressionEvaluator} (a God Class): anonymous
- * class creation, method-body/interface adaptation, captured-variable analysis and
- * host-object wiring are their own concern and do not belong in expression
- * evaluation.</p>
- */
+/** Builds anonymous classes and captures the variables used by their methods. */
 final class AnonymousClassFactory {
     private AnonymousClassFactory() {}
 
@@ -122,11 +115,11 @@ final class AnonymousClassFactory {
             }
         }
 
-        anonymousClass.setInstanceMemberOrder(anonymousClassBody);
+        anonymousClass.setEnvironment(enclosingClass == null
+                ? interpreter.getGlobalEnv() : enclosingClass.getEnvironment());
+        if (enclosingClass != null) anonymousClass.setSourceName(enclosingClass.sourceName());
 
-        interpreter.getGlobalEnv().defineClass(anonymousClassName, anonymousClass);
-        interpreter.getLoadedClasses().put(anonymousClassName, anonymousClass);
-
+        interpreter.initializeClass(anonymousClass);
         RuntimeObject instance = new RuntimeObject(anonymousClass);
 
         Set<String> localVariables = new HashSet<>();
@@ -196,14 +189,7 @@ final class AnonymousClassFactory {
         if (Thread.class.isAssignableFrom(hostClass)) {
             ScriptMethod runMethod = anonymousClass.getMethod("run", Collections.emptyList());
             Thread thread = new Thread(() -> {
-                RuntimeObject.setCurrentContext(interpreter);
-                if (runMethod != null) {
-                    try {
-                        interpreter.invokeMethod(instance, runMethod, new ArrayList<>());
-                    } catch (RuntimeException e) {
-                        e.printStackTrace();
-                    }
-                }
+                if (runMethod != null) interpreter.invokeMethod(instance, runMethod, List.of());
             });
             for (Object arg : args) {
                 if (arg instanceof String) {

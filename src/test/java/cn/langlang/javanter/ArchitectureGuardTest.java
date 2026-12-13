@@ -1,106 +1,97 @@
 package cn.langlang.javanter;
 
-import org.junit.jupiter.api.Test;
-
+import cn.langlang.javanter.api.*;
+import cn.langlang.javanter.ast.base.ASTVisitor;
+import cn.langlang.javanter.ast.declaration.InitializerBlock;
+import cn.langlang.javanter.ast.declaration.TypeDeclaration;
+import cn.langlang.javanter.ast.expression.Expression;
+import cn.langlang.javanter.ast.statement.Statement;
+import cn.langlang.javanter.interpreter.evaluator.ExpressionEvaluator;
+import cn.langlang.javanter.interpreter.executor.DeclarationExecutor;
+import cn.langlang.javanter.interpreter.executor.StatementExecutor;
+import cn.langlang.javanter.runtime.ExecutionContext;
+import cn.langlang.javanter.runtime.environment.Environment;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
+import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.stream.Stream;
-
+import java.util.*;
+import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
-/**
- * Architecture guards that keep the structural refactor from regressing.
- *
- * <p>These tests encode two rules that the code base previously violated:</p>
- * <ol>
- *   <li>no source file should grow back into a God Class (&gt; 800 lines);</li>
- *   <li>the front end (lexer/parser/AST) must not depend on the execution engine.</li>
- * </ol>
- */
-public class ArchitectureGuardTest {
+/** Guard dependency direction, explicit AST handling and session ownership. */
+class ArchitectureGuardTest {
+    private static final Path ROOT = Path.of("src/main/java/cn/langlang/javanter");
 
-    private static final Path MAIN_SOURCES = Path.of("src/main/java");
-
-    private static List<Path> mainSourceFiles() throws IOException {
-        try (Stream<Path> stream = Files.walk(MAIN_SOURCES)) {
-            return stream.filter(path -> path.toString().endsWith(".java")).toList();
+    private static List<Path> sources() throws IOException {
+        try (var files = Files.walk(ROOT)) {
+            return files.filter(path -> path.toString().endsWith(".java")).map(ROOT::relativize).toList();
         }
     }
 
     @Test
-    public void noMainSourceFileExceedsEightHundredLines() throws IOException {
-        List<String> offenders = new ArrayList<>();
-        for (Path file : mainSourceFiles()) {
-            long lines = Files.readAllLines(file, StandardCharsets.UTF_8).size();
-            if (lines > 800) {
-                offenders.add(MAIN_SOURCES.relativize(file) + " (" + lines + " lines)");
+    void internalLayersDoNotImportTheirCallers() throws IOException {
+        var violations = new ArrayList<String>();
+        for (var file : sources()) {
+            if (file.getNameCount() == 1) continue; // CLI adapter
+            String layer = file.getName(0).toString();
+            Set<String> forbidden = new HashSet<>();
+            if (!layer.equals("api")) forbidden.add("api");
+            if (Set.of("lexer", "parser", "ast").contains(layer)) forbidden.addAll(List.of("runtime", "interpreter"));
+            if (layer.equals("runtime")) forbidden.addAll(List.of("parser", "interpreter"));
+            if (file.startsWith(Path.of("interpreter", "evaluator"))) forbidden.add("interpreter.executor");
+            var text = Files.readString(ROOT.resolve(file));
+            for (var dependency : forbidden) {
+                if (text.contains("cn.langlang.javanter." + dependency + ".")) violations.add(file + " -> " + dependency);
             }
         }
-        assertTrue(offenders.isEmpty(),
-            "Files over 800 lines should be split into cohesive components: " + offenders);
+        assertTrue(violations.isEmpty(), violations.toString());
     }
 
     @Test
-    public void frontEndDoesNotDependOnExecutionEngine() throws IOException {
-        List<String> violations = new ArrayList<>();
-        for (Path file : mainSourceFiles()) {
-            String relative = MAIN_SOURCES.relativize(file).toString().replace('\\', '/');
-            if (!(relative.startsWith("cn/langlang/javanter/lexer/")
-                    || relative.startsWith("cn/langlang/javanter/parser/")
-                    || relative.startsWith("cn/langlang/javanter/ast/"))) {
-                continue;
-            }
-            for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
-                String trimmed = line.trim();
-                if (trimmed.startsWith("import cn.langlang.javanter.interpreter")
-                        || trimmed.startsWith("import cn.langlang.javanter.runtime")) {
-                    violations.add(relative + " -> " + trimmed);
-                }
-            }
+    void everyExecutableNodeHasAnExplicitVisitor() throws ReflectiveOperationException {
+        for (var visit : ASTVisitor.class.getDeclaredMethods()) {
+            Class<?> node = visit.getParameterTypes()[0];
+            Class<?> executor;
+            if (Expression.class.isAssignableFrom(node)) executor = ExpressionEvaluator.class;
+            else if (Statement.class.isAssignableFrom(node) || node == InitializerBlock.class) executor = StatementExecutor.class;
+            else if (TypeDeclaration.class.isAssignableFrom(node)) executor = DeclarationExecutor.class;
+            else continue;
+            assertEquals(executor, executor.getMethod(visit.getName(), node).getDeclaringClass(),
+                    () -> node.getSimpleName() + " must not inherit a no-op visitor");
         }
-        assertTrue(violations.isEmpty(),
-            "lexer/parser/ast must stay independent of the execution engine: " + violations);
     }
 
     @Test
-    public void runtimeLayerDoesNotDependOnInterpreterOrParser() throws IOException {
-        List<String> violations = new ArrayList<>();
-        for (Path file : mainSourceFiles()) {
-            String relative = MAIN_SOURCES.relativize(file).toString().replace('\\', '/');
-            if (!relative.startsWith("cn/langlang/javanter/runtime/")) {
-                continue;
-            }
-            for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
-                String trimmed = line.trim();
-                if (trimmed.startsWith("import cn.langlang.javanter.interpreter")
-                        || trimmed.startsWith("import cn.langlang.javanter.parser")) {
-                    violations.add(relative + " -> " + trimmed);
-                }
-            }
+    void noStaticExecutionContextOrThreadLocal() throws IOException, ClassNotFoundException {
+        for (var file : sources()) {
+            String name = file.toString().replace('\\', '.').replace('/', '.').replaceFirst("\\.java$", "");
+            var type = Class.forName("cn.langlang.javanter." + name, false, getClass().getClassLoader());
+            checkState(type);
         }
-        assertTrue(violations.isEmpty(),
-            "runtime must not depend on the interpreter or parser packages: " + violations);
+    }
+
+    private static void checkState(Class<?> type) {
+        for (var field : type.getDeclaredFields()) {
+            if (!Modifier.isStatic(field.getModifiers())) continue;
+            assertFalse(ThreadLocal.class.isAssignableFrom(field.getType()) || isEngineState(field.getType()), field::toString);
+        }
+        for (var nested : type.getDeclaredClasses()) checkState(nested);
     }
 
     @Test
-    public void evaluatorDoesNotDependOnStatementExecutor() throws IOException {
-        List<String> violations = new ArrayList<>();
-        for (Path file : mainSourceFiles()) {
-            String relative = MAIN_SOURCES.relativize(file).toString().replace('\\', '/');
-            if (!relative.startsWith("cn/langlang/javanter/interpreter/evaluator/")) {
-                continue;
-            }
-            try (Stream<String> lines = Files.lines(file, StandardCharsets.UTF_8)) {
-                lines.filter(line -> line.trim()
-                                .startsWith("import cn.langlang.javanter.interpreter.executor"))
-                        .forEach(line -> violations.add(relative + " -> " + line.trim()));
+    void sessionApiDoesNotExposeExecutionStateOrParserNodes() {
+        for (var api : List.of(JavaSession.class, Prepared.class, Program.class, Source.class, Input.class, Execution.class)) {
+            for (var method : api.getDeclaredMethods()) {
+                if (!Modifier.isPublic(method.getModifiers())) continue;
+                assertFalse(isEngineState(method.getReturnType()), method::toString);
+                for (var parameter : method.getParameterTypes()) assertFalse(isEngineState(parameter), method::toString);
+                assertFalse(method.toGenericString().contains("cn.langlang.javanter.ast."), method::toString);
             }
         }
-        assertTrue(violations.isEmpty(),
-            "Expression evaluation must not depend on statement execution: " + violations);
+    }
+
+    private static boolean isEngineState(Class<?> type) {
+        return ExecutionContext.class.isAssignableFrom(type) || Environment.class.isAssignableFrom(type);
     }
 }

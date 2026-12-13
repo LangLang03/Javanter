@@ -1,7 +1,8 @@
 package cn.langlang.javanter;
 
-import cn.langlang.javanter.api.JavaInterpreter;
-import cn.langlang.javanter.analyzer.StaticAnalyzer;
+import cn.langlang.javanter.api.JavaSession;
+import cn.langlang.javanter.api.Source;
+import cn.langlang.javanter.analyzer.Analysis;
 import cn.langlang.javanter.ast.base.AbstractASTVisitor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,13 +22,13 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 public class ReviewFixRegressionTest {
 
-    private JavaInterpreter interpreter;
+    private JavaSession interpreter;
     private ByteArrayOutputStream output;
     private PrintStream originalOut;
 
     @BeforeEach
     public void setUp() {
-        interpreter = new JavaInterpreter();
+        interpreter = new JavaSession();
         output = new ByteArrayOutputStream();
         originalOut = System.out;
         System.setOut(new PrintStream(output));
@@ -157,8 +158,8 @@ public class ReviewFixRegressionTest {
 
     @Test
     public void staticFieldsOfEquallyNamedNestedClassesAreIsolated() {
-        interpreter.load("class O1 { static class A { static int v = 10; } }"
-                + " class O2 { static class A { static int v = 20; } }", "Types.java");
+        interpreter.load(new Source("Types.java", "class O1 { static class A { static int v = 10; } }"
+                + " class O2 { static class A { static int v = 20; } }"));
         execute("System.out.println(O2.A.v); System.out.println(O1.A.v);"
                 + "System.out.println(O2.A.v);");
         assertEquals("20\n10\n20", out());
@@ -166,8 +167,8 @@ public class ReviewFixRegressionTest {
 
     @Test
     public void failedInitializationMarksClassErroneous() {
-        interpreter.load("class Bad { static int x = 5;"
-                + " static { if (true) { throw new RuntimeException(\"boom\"); } } }", "Types.java");
+        interpreter.load(new Source("Types.java", "class Bad { static int x = 5;"
+                + " static { if (true) { throw new RuntimeException(\"boom\"); } } }"));
         execute("try { System.out.println(Bad.x); }"
                 + "catch (Throwable e) { System.out.println(\"first\"); }"
                 + "try { System.out.println(Bad.x); }"
@@ -310,11 +311,9 @@ public class ReviewFixRegressionTest {
 
     @Test
     public void lintAcceptsFullyQualifiedCalls() {
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(
-                "public class T { public static void main(String[] a) {"
-                        + " System.out.println(java.util.Arrays.asList(1, 2).size()); } }",
-                "T.java");
-        assertFalse(result.hasErrors(), String.valueOf(result.getErrors()));
+        Analysis result = interpreter.lint(new Source("T.java", "public class T { public static void main(String[] a) {"
+                        + " System.out.println(java.util.Arrays.asList(1, 2).size()); } }"));
+        assertFalse(result.hasErrors(), String.valueOf(result.errors()));
     }
 
     @Test

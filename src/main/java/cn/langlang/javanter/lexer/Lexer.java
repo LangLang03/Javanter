@@ -3,7 +3,7 @@ package cn.langlang.javanter.lexer;
 import java.util.*;
 
 /**
- * Lexical analyzer (tokenizer) for the JavaInterpreter.
+ * Lexical analyzer (tokenizer) for Javanter.
  *
  * <p>The Lexer converts raw Java source code into a stream of {@link Token}s,
  * which are then consumed by the {@link cn.langlang.javanter.parser.Parser} to
@@ -147,7 +147,11 @@ public class Lexer {
     public List<Token> scanTokens() {
         while (!isAtEnd()) {
             start = current;
-            scanToken();
+            try {
+                scanToken();
+            } catch (NumberFormatException error) {
+                throw new LexerException("Invalid numeric literal", startLine, startColumn);
+            }
         }
         tokens.add(new Token(TokenType.EOF, "", null, line, column));
         return tokens;
@@ -331,7 +335,7 @@ public class Lexer {
                 } else if (isAlpha(c)) {
                     scanIdentifier();
                 } else {
-                    throw new LexerException("Unexpected character: '" + c + "' at line " + line + ", column " + column);
+                    throw error("Unexpected character: '" + c + "'");
                 }
                 break;
         }
@@ -342,7 +346,7 @@ public class Lexer {
             if (peek() == '*' && peekNext() == '/') {
                 advance();
                 advance();
-                break;
+                return;
             }
             if (peek() == '\n') {
                 advance();
@@ -352,8 +356,9 @@ public class Lexer {
             }
             advance();
         }
+        throw error("Unterminated block comment");
     }
-    
+
     private void scanNumber() {
         boolean isHex = false;
         boolean isBinary = false;
@@ -590,21 +595,19 @@ public class Lexer {
         tokens.add(new Token(type, lexeme, literal, startLine, startColumn));
     }
 
-    /**
-     * Exception thrown when the lexer encounters invalid source code.
-     *
-     * <p>This includes:</p>
-     * <ul>
-     *   <li>Unterminated string literals</li>
-     *   <li>Unterminated character literals</li>
-     *   <li>Invalid escape sequences</li>
-     *   <li>Invalid unicode escapes</li>
-     *   <li>Unexpected characters not matching any token pattern</li>
-     * </ul>
-     */
-    public static class LexerException extends RuntimeException {
-        public LexerException(String message) {
+    LexerException error(String message) { return new LexerException(message, startLine, startColumn); }
+
+    public static final class LexerException extends RuntimeException {
+        private final int line;
+        private final int column;
+
+        LexerException(String message, int line, int column) {
             super(message);
+            this.line = line;
+            this.column = column;
         }
+
+        public int line() { return line; }
+        public int column() { return column; }
     }
 }

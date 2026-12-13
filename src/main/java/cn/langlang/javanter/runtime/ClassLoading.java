@@ -62,11 +62,9 @@ public final class ClassLoading {
         if (name == null) {
             return null;
         }
-        if (env != null && env.hasVariable(name)) {
-            Object value = env.getVariable(name);
-            if (value instanceof Class) {
-                return (Class<?>) value;
-            }
+        if (env != null) {
+            Class<?> imported = env.importedType(name);
+            if (imported != null) return imported;
         }
         if (name.contains(".")) {
             return loadClassOrNull(name);

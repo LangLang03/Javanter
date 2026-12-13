@@ -7,14 +7,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
-/**
- * Overload resolution and argument/parameter matching for script classes.
- *
- * <p>This logic was previously embedded in {@link ScriptClass}, which made that model
- * class a "God Class" mixing data, resolution and reflection API. Resolution is now a
- * cohesive, side-effect free component; {@code ScriptClass} keeps thin delegating
- * methods so the public API is unchanged.</p>
- */
+/** Overload resolution and argument matching for script methods and constructors. */
 public final class MethodResolver {
     public static final int MATCH_SCORE_EXACT = 3;
     public static final int MATCH_SCORE_WIDENING = 2;

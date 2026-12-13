@@ -3,8 +3,7 @@ package cn.langlang.javanter.runtime.nativesupport;
 import cn.langlang.javanter.runtime.TypeConverter;
 import cn.langlang.javanter.runtime.exception.InterpreterException;
 import cn.langlang.javanter.runtime.TypeConstants;
-import cn.langlang.javanter.runtime.model.LambdaObject;
-import cn.langlang.javanter.runtime.model.MethodReferenceObject;
+import cn.langlang.javanter.runtime.model.ScriptFunction;
 import java.lang.reflect.*;
 import java.util.Arrays;
 import java.util.List;
@@ -181,10 +180,8 @@ public final class ReflectionInvoker {
 
     private static void makeAccessible(AccessibleObject accessibleObject) {
         try {
-            if (!accessibleObject.isAccessible()) {
-                accessibleObject.setAccessible(true);
-            }
-        } catch (RuntimeException e) {
+            accessibleObject.trySetAccessible();
+        } catch (SecurityException e) {
             // JDK 9+ module system: java.base non-open packages reject setAccessible.
             // The member is still usable if it was public and exported; let the
             // invocation itself report a clear error if that is not the case.
@@ -224,10 +221,13 @@ public final class ReflectionInvoker {
                     converted[fixedParams] = candidate;
                     return converted;
                 }
-                Object convertedCandidate = TypeConverter.convertToArray(candidate, varArgArrayType);
-                if (varArgArrayType.isInstance(convertedCandidate)) {
-                    converted[fixedParams] = convertedCandidate;
-                    return converted;
+                // For Object... a list or a primitive array is a single element.
+                if (!varArgType.isInstance(candidate)) {
+                    Object array = TypeConverter.convertToArray(candidate, varArgArrayType);
+                    if (varArgArrayType.isInstance(array)) {
+                        converted[fixedParams] = array;
+                        return converted;
+                    }
                 }
             }
         }
@@ -244,12 +244,6 @@ public final class ReflectionInvoker {
         return converted;
     }
 
-    /**
-     * Converts a script value to the requested host parameter type.
-     *
-     * <p>Handles null-to-primitive defaults, numeric widening/narrowing, boxing,
-     * char conversions and array conversion from {@code List}/{@code Object[]}.</p>
-     */
     /**
      * Converts constructor arguments to the declared parameter types (including
      * varargs packing). Single implementation shared by every host-construction path.
@@ -269,8 +263,7 @@ public final class ReflectionInvoker {
         if (targetType == null) {
             return value;
         }
-        if (specialConverter != null
-                && (value instanceof LambdaObject || value instanceof MethodReferenceObject)) {
+        if (specialConverter != null && value instanceof ScriptFunction) {
             Object converted = specialConverter.apply(value, targetType);
             if (converted != null) {
                 return converted;

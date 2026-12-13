@@ -6,11 +6,11 @@ import static org.junit.jupiter.api.Assertions.*;
 
 public class LambdaExpressionTest {
     
-    private JavaInterpreter interpreter;
+    private JavaSession interpreter;
     
     @BeforeEach
     public void setUp() {
-        interpreter = new JavaInterpreter();
+        interpreter = new JavaSession();
     }
     
     @Test

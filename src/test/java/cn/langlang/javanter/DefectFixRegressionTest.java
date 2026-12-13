@@ -1,6 +1,7 @@
 package cn.langlang.javanter;
 
-import cn.langlang.javanter.api.JavaInterpreter;
+import cn.langlang.javanter.api.JavaSession;
+import cn.langlang.javanter.api.Source;
 import cn.langlang.javanter.ast.base.AbstractASTVisitor;
 import cn.langlang.javanter.ast.declaration.InitializerBlock;
 import cn.langlang.javanter.runtime.model.ScriptClass;
@@ -24,14 +25,14 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 public class DefectFixRegressionTest {
 
-    private JavaInterpreter interpreter;
+    private JavaSession interpreter;
     private ByteArrayOutputStream output;
     private PrintStream originalOut;
 
     @BeforeEach
     public void setUp() {
-        interpreter = new JavaInterpreter();
-        interpreter.enableLombokStyleAnnotations();
+        interpreter = new JavaSession();
+        interpreter.withDataAnnotations();
         output = new ByteArrayOutputStream();
         originalOut = System.out;
         System.setOut(new PrintStream(output));
@@ -48,8 +49,7 @@ public class DefectFixRegressionTest {
     }
 
     private String runMain(String source) {
-        interpreter.load(source, "Test.java");
-        interpreter.runMain();
+        interpreter.load(new Source("Test.java", source)).run();
         return output.toString().trim();
     }
 
@@ -320,8 +320,8 @@ public class DefectFixRegressionTest {
 
     @Test
     public void apiInvokeStaticMethodSupportsScriptMethods() {
-        interpreter.load("public class T { public static int twice(int x) { return x * 2; } }", "T.java");
-        assertEquals(42, interpreter.invokeStaticMethod("T", "twice", 21));
+        interpreter.load(new Source("T.java", "public class T { public static int twice(int x) { return x * 2; } }"));
+        assertEquals(42, interpreter.callStatic("T", "twice", 21));
     }
 
     @Test
@@ -394,9 +394,9 @@ public class DefectFixRegressionTest {
 
     @Test
     public void programmaticStaticFieldIsVisibleToScripts() {
-        JavaInterpreter local = new JavaInterpreter();
+        JavaSession local = new JavaSession();
         cn.langlang.javanter.runtime.model.ScriptClass config =
-                local.getGlobalEnvironment().registerClass("Cfg");
+                local.registerClass("Cfg");
         ScriptClassBuilder.registerStaticField(config, "count", 7);
         local.execute("public class T { public static void main(String[] args) {"
                 + " System.out.println(Cfg.count); } }");
@@ -405,10 +405,9 @@ public class DefectFixRegressionTest {
 
     @Test
     public void nestedTypeListIsExposedForReflection() {
-        JavaInterpreter local = new JavaInterpreter();
-        local.load("public class Outer { static class A { } enum B { X } record C(int v) { } }",
-                "Outer.java");
-        ScriptClass outer = local.getClass("Outer");
+        JavaSession local = new JavaSession();
+        local.load(new Source("Outer.java", "public class Outer { static class A { } enum B { X } record C(int v) { } }"));
+        ScriptClass outer = local.type("Outer");
         assertNotNull(outer);
         assertEquals(3, outer.getNestedTypes().size());
         assertNotNull(outer.getNestedType("A"));

@@ -1,6 +1,6 @@
 package cn.langlang.javanter.runtime.exception;
 
-public class ContinueException extends RuntimeException {
+public final class ContinueException extends ControlFlow {
     private final String label;
     
     public ContinueException(String label) {

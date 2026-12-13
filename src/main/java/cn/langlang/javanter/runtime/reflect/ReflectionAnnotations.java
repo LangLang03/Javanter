@@ -1,11 +1,10 @@
 package cn.langlang.javanter.runtime.reflect;
 
-import cn.langlang.javanter.ast.expression.Expression;
 import cn.langlang.javanter.ast.misc.Annotation;
+import cn.langlang.javanter.runtime.ClassLoading;
 import cn.langlang.javanter.runtime.TypeConverter;
 import cn.langlang.javanter.runtime.ExecutionEngine;
 import cn.langlang.javanter.runtime.model.ScriptClass;
-import java.lang.reflect.Array;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -43,21 +42,22 @@ public final class ReflectionAnnotations {
         if (annotation == null) {
             return null;
         }
+        if (declaringClass == null || declaringClass.getEnvironment() == null) return evaluate(annotation, engine);
+        var scope = declaringClass.getEnvironment().push();
+        scope.setCurrentClass(declaringClass);
+        return engine.inScope(scope, () -> evaluate(annotation, engine));
+    }
+
+    private static Object evaluate(Annotation annotation, ExecutionEngine engine) {
         String typeName = annotation.getTypeName();
-        String simpleName = typeName.contains(".")
-                ? typeName.substring(typeName.lastIndexOf('.') + 1) : typeName;
-
-        ScriptClass scriptAnnotationType = findScriptClass(simpleName, engine);
-        Map<String, Object> evaluated = evaluateValues(annotation, declaringClass, engine);
-        if (scriptAnnotationType != null) {
-            return new ScriptAnnotationValue(typeName, scriptAnnotationType, evaluated);
-        }
-
-        Class<?> annotationClass = resolveHostAnnotationClass(typeName);
-        if (annotationClass == null || !annotationClass.isAnnotation()) {
-            return new ScriptAnnotationValue(typeName, null, evaluated);
-        }
-        return createProxy(annotationClass, evaluated);
+        var scope = engine.getCurrentEnv();
+        var values = new LinkedHashMap<String, Object>();
+        annotation.getElementValues().forEach((key, expr) -> values.put(key, engine.evaluateExpression(expr)));
+        var script = scope.getClass(typeName);
+        if (script != null) return new ScriptAnnotationValue(typeName, script, values);
+        var host = ClassLoading.resolveHostClass(typeName, scope);
+        if (host != null && host.isAnnotation()) return createProxy(host, values);
+        return new ScriptAnnotationValue(typeName, null, values);
     }
 
     /** Finds the AST annotation matching a host Class/ScriptClass/String type argument. */
@@ -86,47 +86,6 @@ public final class ReflectionAnnotations {
             }
         }
         return null;
-    }
-
-    private static ScriptClass findScriptClass(String simpleName, ExecutionEngine engine) {
-        if (engine == null) {
-            return null;
-        }
-        ScriptClass scriptClass = engine.getGlobalEnv().getClass(simpleName);
-        if (scriptClass == null) {
-            scriptClass = engine.getGlobalEnv().getClass("java.lang." + simpleName);
-        }
-        return scriptClass;
-    }
-
-    private static Class<?> resolveHostAnnotationClass(String typeName) {
-        try {
-            return Class.forName(typeName);
-        } catch (ClassNotFoundException ignored) {
-            // fall through to java.lang
-        }
-        if (!typeName.contains(".")) {
-            try {
-                return Class.forName("java.lang." + typeName);
-            } catch (ClassNotFoundException ignored) {
-                // unknown annotation type
-            }
-        }
-        return null;
-    }
-
-    private static Map<String, Object> evaluateValues(Annotation annotation,
-                                                      ScriptClass declaringClass,
-                                                      ExecutionEngine engine) {
-        Map<String, Object> values = new LinkedHashMap<>();
-        for (Map.Entry<String, Expression> entry : annotation.getElementValues().entrySet()) {
-            try {
-                values.put(entry.getKey(), engine.evaluateExpression(entry.getValue()));
-            } catch (RuntimeException e) {
-                values.put(entry.getKey(), null);
-            }
-        }
-        return values;
     }
 
     private static Object createProxy(Class<?> annotationClass, Map<String, Object> values) {

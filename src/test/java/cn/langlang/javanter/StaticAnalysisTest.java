@@ -1,17 +1,17 @@
 package cn.langlang.javanter;
 
-import cn.langlang.javanter.api.JavaInterpreter;
-import cn.langlang.javanter.analyzer.StaticAnalyzer;
+import cn.langlang.javanter.api.JavaSession;
+import cn.langlang.javanter.analyzer.Analysis;
 import org.junit.jupiter.api.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 public class StaticAnalysisTest {
     
-    private JavaInterpreter interpreter;
+    private JavaSession interpreter;
     
     @BeforeEach
     public void setUp() {
-        interpreter = new JavaInterpreter();
+        interpreter = new JavaSession();
     }
     
     @Test
@@ -23,7 +23,7 @@ public class StaticAnalysisTest {
             "        System.out.println(x);" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertFalse(result.hasErrors());
     }
     
@@ -35,9 +35,9 @@ public class StaticAnalysisTest {
             "        int x = undefinedVar;" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertTrue(result.hasErrors());
-        assertTrue(result.getErrors().get(0).getMessage().contains("Cannot resolve symbol"));
+        assertTrue(result.errors().get(0).message().contains("Cannot resolve symbol"));
     }
     
     @Test
@@ -48,9 +48,9 @@ public class StaticAnalysisTest {
             "        Object obj = this;" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertTrue(result.hasErrors());
-        assertTrue(result.getErrors().get(0).getMessage().contains("Cannot use 'this' in static context"));
+        assertTrue(result.errors().get(0).message().contains("Cannot use 'this' in static context"));
     }
     
     @Test
@@ -61,9 +61,9 @@ public class StaticAnalysisTest {
             "        Object obj = super.toString();" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertTrue(result.hasErrors());
-        assertTrue(result.getErrors().get(0).getMessage().contains("Cannot use 'super' in static context"));
+        assertTrue(result.errors().get(0).message().contains("Cannot use 'super' in static context"));
     }
     
     @Test
@@ -75,7 +75,7 @@ public class StaticAnalysisTest {
             "        int x = value;" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertTrue(result.hasErrors());
     }
     
@@ -88,7 +88,7 @@ public class StaticAnalysisTest {
             "        doSomething();" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertTrue(result.hasErrors());
     }
     
@@ -101,10 +101,10 @@ public class StaticAnalysisTest {
             "        int x = Test.value;" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertTrue(result.hasErrors());
-        assertTrue(result.getErrors().stream().anyMatch(e -> 
-            e.getMessage().contains("Cannot access non-static field")));
+        assertTrue(result.errors().stream().anyMatch(e ->
+            e.message().contains("Cannot access non-static field")));
     }
     
     @Test
@@ -116,10 +116,10 @@ public class StaticAnalysisTest {
             "        Test.doSomething();" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertTrue(result.hasErrors());
-        assertTrue(result.getErrors().stream().anyMatch(e -> 
-            e.getMessage().contains("Cannot call non-static method")));
+        assertTrue(result.errors().stream().anyMatch(e ->
+            e.message().contains("Cannot call non-static method")));
     }
     
     @Test
@@ -134,7 +134,7 @@ public class StaticAnalysisTest {
             "        new Test().printValue();" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertFalse(result.hasErrors());
     }
     
@@ -148,7 +148,7 @@ public class StaticAnalysisTest {
             "    }" +
             "    public static void main(String[] args) {}" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertFalse(result.hasErrors());
     }
     
@@ -162,9 +162,9 @@ public class StaticAnalysisTest {
             "        this.doSomething();" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertTrue(result.hasErrors());
-        assertTrue(result.getErrors().size() >= 2);
+        assertTrue(result.errors().size() >= 2);
     }
     
     @Test
@@ -182,7 +182,7 @@ public class StaticAnalysisTest {
             "        System.out.println(box.get());" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertFalse(result.hasErrors());
     }
     
@@ -201,7 +201,7 @@ public class StaticAnalysisTest {
             "        System.out.println(box.get());" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertFalse(result.hasErrors());
     }
     
@@ -220,7 +220,7 @@ public class StaticAnalysisTest {
             "        p.print();" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertFalse(result.hasErrors());
     }
     
@@ -241,7 +241,7 @@ public class StaticAnalysisTest {
             "        System.out.println(s.area());" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertFalse(result.hasErrors());
     }
     
@@ -255,7 +255,7 @@ public class StaticAnalysisTest {
             "        System.out.println(Test.count);" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertFalse(result.hasErrors());
     }
     
@@ -270,7 +270,7 @@ public class StaticAnalysisTest {
             "        Test.greet();" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertFalse(result.hasErrors());
     }
     
@@ -287,7 +287,7 @@ public class StaticAnalysisTest {
             "        i.sayHello();" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertFalse(result.hasErrors());
     }
     
@@ -303,7 +303,7 @@ public class StaticAnalysisTest {
             "        n.sayHello();" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertFalse(result.hasErrors());
     }
     
@@ -317,7 +317,7 @@ public class StaticAnalysisTest {
             "        System.out.println(y);" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertFalse(result.hasErrors());
     }
     
@@ -331,7 +331,7 @@ public class StaticAnalysisTest {
             "        }" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertFalse(result.hasErrors());
     }
     
@@ -349,7 +349,7 @@ public class StaticAnalysisTest {
             "        }" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertFalse(result.hasErrors());
     }
     
@@ -363,7 +363,7 @@ public class StaticAnalysisTest {
             "        c.accept(\"Hello\");" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertFalse(result.hasErrors());
     }
     
@@ -379,7 +379,7 @@ public class StaticAnalysisTest {
             "        }" +
             "    }" +
             "}";
-        StaticAnalyzer.AnalysisResult result = interpreter.lint(source);
+        Analysis result = interpreter.lint(source);
         assertFalse(result.hasErrors());
     }
 }

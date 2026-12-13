@@ -72,8 +72,7 @@ final class HostMemberDispatcher {
                     method.setAccessible((Boolean) args.get(0));
                     return null;
                 case "trySetAccessible":
-                    method.trySetAccessible();
-                    return true;
+                    return method.trySetAccessible();
                 case "getAnnotation":
                     return method.getAnnotation(ReflectionSupport.annotationClass(args.get(0)));
                 case "getDeclaredAnnotation":
@@ -85,7 +84,7 @@ final class HostMemberDispatcher {
                 case "isAnnotationPresent":
                     return method.isAnnotationPresent(ReflectionSupport.annotationClass(args.get(0)));
                 case "isAccessible":
-                    return method.canAccess(null) || method.isAccessible();
+                    return overrideEnabled(method);
                 default:
                     return null;
             }
@@ -128,10 +127,9 @@ final class HostMemberDispatcher {
                 case "isSynthetic":
                     return field.isSynthetic();
                 case "trySetAccessible":
-                    field.trySetAccessible();
-                    return true;
+                    return field.trySetAccessible();
                 case "isAccessible":
-                    return field.canAccess(targetArg(effectiveArgs)) || field.isAccessible();
+                    return overrideEnabled(field);
                 case "get":
                     return readField(field, effectiveArgs);
                 case "getInt":
@@ -245,8 +243,7 @@ final class HostMemberDispatcher {
                     constructor.setAccessible((Boolean) effectiveArgs.get(0));
                     return null;
                 case "trySetAccessible":
-                    constructor.trySetAccessible();
-                    return true;
+                    return constructor.trySetAccessible();
                 case "getAnnotation":
                     return constructor.getAnnotation(ReflectionSupport.annotationClass(effectiveArgs.get(0)));
                 case "getDeclaredAnnotation":
@@ -258,7 +255,7 @@ final class HostMemberDispatcher {
                 case "isAnnotationPresent":
                     return constructor.isAnnotationPresent(ReflectionSupport.annotationClass(effectiveArgs.get(0)));
                 case "isAccessible":
-                    return constructor.isAccessible();
+                    return overrideEnabled(constructor);
                 default:
                     throw new RuntimeException(
                             "Unsupported Constructor operation: " + methodName);
@@ -270,4 +267,10 @@ final class HostMemberDispatcher {
         }
     }
 
+
+    // Script calls to the legacy reflection API query the override flag, even for instance members.
+    @SuppressWarnings("deprecation")
+    private static boolean overrideEnabled(AccessibleObject member) {
+        return member.isAccessible();
+    }
 }

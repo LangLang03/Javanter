@@ -313,8 +313,8 @@ public class DeclarationParser {
         int modifiers = modifierAndAnnotationParser.parseModifiers();
         
         if (reader.check(TokenType.CLASS) || reader.check(TokenType.INTERFACE) || 
-            reader.check(TokenType.ENUM) || reader.check(TokenType.AT)) {
-            return parseTypeDeclaration();
+            reader.check(TokenType.ENUM) || reader.check(TokenType.RECORD) || reader.check(TokenType.AT)) {
+            return parseTypeDeclarationWithModifiers(annotations, modifiers);
         }
         
         List<TypeParameter> typeParameters = new ArrayList<>();
@@ -560,7 +560,7 @@ public class DeclarationParser {
         
         if (reader.check(TokenType.CLASS) || reader.check(TokenType.INTERFACE) || 
             reader.check(TokenType.ENUM) || reader.check(TokenType.RECORD) || reader.check(TokenType.AT)) {
-            return parseTypeDeclaration();
+            return parseTypeDeclarationWithModifiers(annotations, modifiers);
         }
 
         // Constructors: compact (R { ... }) or canonical (R(...) { ... }).

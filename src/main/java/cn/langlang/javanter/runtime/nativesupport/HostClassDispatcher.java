@@ -28,10 +28,10 @@ final class HostClassDispatcher {
                     String className = (String) args.get(0);
                     // Script classes are not on the host classpath; resolve them from the
                     // interpreter environment first.
-                    ScriptClass scriptClass = interpreter.getGlobalEnv().getClass(className);
+                    ScriptClass scriptClass = interpreter.getCurrentEnv().getClass(className);
                     if (scriptClass == null && className.indexOf('$') >= 0) {
                         // accept the JVM binary name of a script nested class
-                        scriptClass = interpreter.getGlobalEnv()
+                        scriptClass = interpreter.getCurrentEnv()
                                 .getClass(className.replace('$', '.'));
                     }
                     if (scriptClass != null) {
@@ -196,12 +196,8 @@ final class HostClassDispatcher {
         List<Object> effectiveArgs = args != null ? args : new ArrayList<>();
 
         java.lang.reflect.Method bestMatch =
-                ReflectionMatcher.findBestMatch(clazz, methodName, effectiveArgs, true, lambdaSupport.argumentConverter());
+                ReflectionMatcher.findStatic(clazz, methodName, effectiveArgs);
         if (bestMatch != null) {
-            if (!java.lang.reflect.Modifier.isStatic(bestMatch.getModifiers())) {
-                throw new RuntimeException("Method '" + methodName + "' is not static on "
-                        + clazz.getName());
-            }
             return ReflectionInvoker.invokeStaticMethod(bestMatch, effectiveArgs, lambdaSupport.argumentConverter());
         }
 

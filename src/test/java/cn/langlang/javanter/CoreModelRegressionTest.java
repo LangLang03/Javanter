@@ -65,7 +65,7 @@ public class CoreModelRegressionTest {
     @Test
     public void testPrivateAccessAcrossEquivalentClassViews() {
         Interpreter interpreter = new Interpreter();
-        Environment env = interpreter.getGlobalEnvironment();
+        Environment env = interpreter.getGlobalEnv();
         ScriptClass declaring = new ScriptClass("A", "p.A", 0, null, new ArrayList<>(), null);
         ScriptField field = new ScriptField("secret", 0,
             new Type(null, "int", new ArrayList<>(), 0, new ArrayList<>()), null, declaring);
@@ -81,7 +81,7 @@ public class CoreModelRegressionTest {
     @Test
     public void testPackagePrivateVisibilityAcrossPackages() {
         Interpreter interpreter = new Interpreter();
-        Environment env = interpreter.getGlobalEnvironment();
+        Environment env = interpreter.getGlobalEnv();
         ScriptClass first = new ScriptClass("A", "p1.A", 0, null, new ArrayList<>(), null);
         ScriptField field = new ScriptField("pkgField", 0,
             new Type(null, "int", new ArrayList<>(), 0, new ArrayList<>()), null, first);
@@ -206,12 +206,13 @@ public class CoreModelRegressionTest {
 
     @Test
     public void testInterpreterStackTraceIsInnermostFirst() {
-        Interpreter interpreter = new Interpreter();
-        interpreter.pushCallStack("A", "outer", 1);
-        interpreter.pushCallStack("B", "middle", 2);
-        interpreter.pushCallStack("C", "inner", 3);
-
-        InterpreterException exception = interpreter.createException("boom");
+        var session = new cn.langlang.javanter.api.JavaSession();
+        session.load("""
+                class A { static void outer() { B.middle(); } }
+                class B { static void middle() { C.inner(); } }
+                class C { static void inner() { throw new IllegalStateException("boom"); } }
+                """);
+        var exception = assertThrows(InterpreterException.class, () -> session.callStatic("A", "outer"));
         List<InterpreterStackTraceElement> stack = exception.getInterpreterStackTrace();
         assertEquals(3, stack.size());
         assertEquals("inner", stack.get(0).getMethodName());
@@ -394,8 +395,7 @@ public class CoreModelRegressionTest {
     @Test
     public void testRuntimeObjectInvokeMethodNullArgsNoNpe() {
         Interpreter interpreter = new Interpreter();
-        RuntimeObject.setCurrentContext(interpreter);
-        Environment env = interpreter.getGlobalEnvironment();
+        Environment env = interpreter.getGlobalEnv();
         ScriptClass service = env.registerClass("Service");
         ScriptClassBuilder.registerMethod(service, "ping", (target, args) -> "pong");
         RuntimeObject instance = new RuntimeObject(service);
@@ -460,7 +460,7 @@ public class CoreModelRegressionTest {
         ScriptClass first = newClass("A");
         ScriptClass second = newClass("B");
         Interpreter interpreter = new Interpreter();
-        Environment env = interpreter.getGlobalEnvironment();
+        Environment env = interpreter.getGlobalEnv();
         ScriptField field = new ScriptField("x", 0,
             new Type(null, "int", new ArrayList<>(), 0, new ArrayList<>()), null, first);
         first.addField(field);

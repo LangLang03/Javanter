@@ -3,6 +3,8 @@ package cn.langlang.javanter.parser;
 import cn.langlang.javanter.lexer.*;
 import cn.langlang.javanter.ast.declaration.*;
 import cn.langlang.javanter.ast.misc.*;
+import cn.langlang.javanter.ast.expression.Expression;
+import cn.langlang.javanter.ast.statement.Statement;
 import java.util.*;
 
 public class Parser {
@@ -19,8 +21,8 @@ public class Parser {
         this.modifierAndAnnotationParser = new ModifierAndAnnotationParser(reader);
         this.typeParser = new TypeParser(reader, modifierAndAnnotationParser);
         this.expressionParser = new ExpressionParser(reader, modifierAndAnnotationParser, typeParser);
-        this.statementParser = new StatementParser(reader, modifierAndAnnotationParser, typeParser);
         this.declarationParser = new DeclarationParser(reader, modifierAndAnnotationParser, typeParser);
+        this.statementParser = new StatementParser(reader, modifierAndAnnotationParser, typeParser, declarationParser);
         this.caseLabelParser = new CaseLabelParser(reader, typeParser);
 
         this.expressionParser.setStatementParser(statementParser);
@@ -35,25 +37,66 @@ public class Parser {
         this.expressionParser.setCaseLabelParser(caseLabelParser);
     }
 
+    public static Parser of(String text) {
+        return new Parser(new Lexer(Objects.requireNonNull(text, "text")).scanTokens());
+    }
+
+    public Expression parseExpression() {
+        Expression expression = expressionParser.parseExpression();
+        if (!reader.isAtEnd()) throw new ParseError(reader.peek(), "Unexpected token after expression");
+        return expression;
+    }
+
     public CompilationUnit parseCompilationUnit() {
+        return parseProgram(header());
+    }
+
+    public ParsedSource parseSource() {
+        CompilationUnit header = header();
+        if (header.getPackageDeclaration() != null || startsType()) {
+            return new ParsedSource.Program(parseProgram(header));
+        }
+        return statements(header);
+    }
+
+    public ParsedSource.Snippet parseSnippet() {
+        CompilationUnit header = header();
+        if (header.getPackageDeclaration() != null) {
+            throw new ParseError(header.getPackageDeclaration().getToken(), "Unexpected package in snippet");
+        }
+        return statements(header);
+    }
+
+    private ParsedSource.Snippet statements(CompilationUnit header) {
+        List<Statement> statements = new ArrayList<>();
+        while (!reader.isAtEnd()) statements.add(statementParser.parseStatement());
+        return new ParsedSource.Snippet(header, statements);
+    }
+
+    // Only the first declaration matters. Foo.class inside an expression is a literal.
+    private boolean startsType() {
+        int start = reader.getCurrentPosition();
+        modifierAndAnnotationParser.parseModifiers();
+        boolean declaration = switch (reader.peek().getType()) {
+            case CLASS, INTERFACE, ENUM, RECORD, AT -> true;
+            default -> false;
+        };
+        reader.setCurrentPosition(start);
+        return declaration;
+    }
+
+    private CompilationUnit header() {
         Token token = reader.peek();
-        PackageDeclaration packageDecl = null;
+        PackageDeclaration pkg = reader.match(TokenType.PACKAGE) ? parsePackageDeclaration() : null;
         List<ImportDeclaration> imports = new ArrayList<>();
+        while (reader.match(TokenType.IMPORT)) imports.add(parseImportDeclaration());
+        return new CompilationUnit(token, pkg, imports, List.of());
+    }
+
+    private CompilationUnit parseProgram(CompilationUnit header) {
         List<TypeDeclaration> types = new ArrayList<>();
-
-        if (reader.match(TokenType.PACKAGE)) {
-            packageDecl = parsePackageDeclaration();
-        }
-
-        while (reader.match(TokenType.IMPORT)) {
-            imports.add(parseImportDeclaration());
-        }
-
-        while (!reader.check(TokenType.EOF)) {
-            types.add(declarationParser.parseTypeDeclaration());
-        }
-
-        return new CompilationUnit(token, packageDecl, imports, types);
+        while (!reader.isAtEnd()) types.add(declarationParser.parseTypeDeclaration());
+        return new CompilationUnit(header.getToken(), header.getPackageDeclaration(), header.getImports(), types);
     }
 
     private PackageDeclaration parsePackageDeclaration() {
@@ -94,12 +137,15 @@ public class Parser {
 
     public static class ParseError extends RuntimeException {
         private final Token token;
+        private final String detail;
 
         public ParseError(Token token, String message) {
             super(message + " at line " + token.getLine());
             this.token = token;
+            this.detail = message;
         }
 
+        public String detail() { return detail; }
         public Token getToken() { return token; }
     }
 }

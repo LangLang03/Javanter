@@ -9,6 +9,7 @@ import cn.langlang.javanter.runtime.exception.ControlFlow;
 import cn.langlang.javanter.runtime.exception.ReturnException;
 import cn.langlang.javanter.runtime.model.*;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
@@ -17,15 +18,23 @@ record InvocationEvaluator(Interpreter engine) {
     Object evaluate(MethodInvocationExpression node) {
         var target = node.getTarget();
         Object receiver = target == null ? null : engine.evaluateExpression(target);
-        var args = new ArrayList<>(node.getArguments().size());
-        for (var expression : node.getArguments()) args.add(engine.evaluateExpression(expression));
+        var args = arguments(node.getArguments());
         String name = node.getMethodName();
         if (target == null) return implicit(name, args);
-        return dispatch(Objects.requireNonNull(receiver, "Cannot call " + name + " on null"), name, args);
+        if (receiver == null) throw new NullPointerException("Cannot call " + name + " on null");
+        return dispatch(receiver, name, args);
+    }
+
+    List<Object> arguments(List<Expression> expressions) {
+        if (expressions.isEmpty()) return List.of();
+        if (expressions.size() == 1) return Collections.singletonList(engine.evaluateExpression(expressions.get(0)));
+        var args = new ArrayList<>(expressions.size());
+        for (var expression : expressions) args.add(engine.evaluateExpression(expression));
+        return args;
     }
 
     ScriptFunction lambda(LambdaExpression node) {
-        var closure = engine.getCurrentEnv();
+        var closure = engine.getCurrentEnv().capture();
         return args -> {
             var locals = closure.push();
             var params = node.getParameters();
@@ -78,13 +87,18 @@ record InvocationEvaluator(Interpreter engine) {
             var method = type.getMethod(name, args);
             if (method == null) continue;
             if (method.isStatic()) return invoke(null, type, method, args);
-            if (env.getThisObject() == null) {
+            var self = env.getThisObject();
+            if (self == null) {
                 throw new IllegalArgumentException("Cannot call instance method '" + name + "' from static context");
             }
-            // Look up the override on the actual receiver, even for an implicit this.
-            return dispatch(env.getThisObject(), name, args);
+            // Reuse the lexical lookup only for the exact receiver. Subclasses may override it.
+            if (self.getClass() == RuntimeObject.class && self.getScriptClass() == type && !name.equals("this")) {
+                return dispatchInstance(self, name, args, method);
+            }
+            return dispatch(self, name, args);
         }
-        Object value = env.hasVariable(name) ? env.getVariable(name) : ImportedMethod.implicit(name);
+        var variable = env.resolve(name);
+        Object value = variable == null ? ImportedMethod.implicit(name) : variable.get();
         if (value instanceof ImportedMethod imported) {
             return engine.getStdLib().invokeMethod(imported.owner(), imported.name(), args);
         }
@@ -110,15 +124,7 @@ record InvocationEvaluator(Interpreter engine) {
                 return invoke(null, type, method, args);
             }
         } else if (target instanceof RuntimeObject object) {
-            var type = object.getScriptClass();
-            if (args.isEmpty() && name.equals("getClass")) return type;
-            if (args.isEmpty() && name.equals("getDeclaringClass")) {
-                if (type instanceof ScriptEnum) return type;
-                if (type.getSuperClass() instanceof ScriptEnum parent) return parent;
-            }
-            var method = type.getMethod(name, args);
-            if (method == null) method = defaultMethod(type, name, args);
-            if (method != null) return invoke(object, type, method, args);
+            return dispatchInstance(object, name, args, null);
         } else if (target instanceof InterfaceSuperObject parent) {
             var type = parent.getInterfaceClass();
             var method = type.getMethod(name, args);
@@ -129,6 +135,19 @@ record InvocationEvaluator(Interpreter engine) {
             if (method != null) return invoke(parent.getTarget(), type, method, args);
         }
         return engine.getStdLib().invokeMethod(target, name, args);
+    }
+
+    private Object dispatchInstance(RuntimeObject object, String name, List<Object> args, ScriptMethod method) {
+        var type = object.getScriptClass();
+        if (args.isEmpty() && name.equals("getClass")) return type;
+        if (args.isEmpty() && name.equals("getDeclaringClass")) {
+            if (type instanceof ScriptEnum) return type;
+            if (type.getSuperClass() instanceof ScriptEnum parent) return parent;
+        }
+        if (method == null) method = type.getMethod(name, args);
+        if (method == null) method = defaultMethod(type, name, args);
+        if (method != null) return invoke(object, type, method, args);
+        return engine.getStdLib().invokeMethod(object, name, args);
     }
 
     private Object invoke(Object target, ScriptClass type, ScriptMethod method, List<Object> args) {

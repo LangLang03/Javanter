@@ -105,7 +105,7 @@ public final class ExpressionEvaluator extends AbstractASTVisitor<Object> {
 
     @Override
     public Object visitArrayAccessExpression(ArrayAccessExpression node) {
-        return locations.bind(node).get();
+        return Locations.readElement(eval(node.getArray()), ValueConversions.toInt(eval(node.getIndex())));
     }
 
     @Override
@@ -117,7 +117,7 @@ public final class ExpressionEvaluator extends AbstractASTVisitor<Object> {
         }
 
         ScriptClass scriptClass = interpreter.resolveClass(node.getType());
-        List<Object> args = convertArgs(node.getArguments());
+        List<Object> args = invocationEvaluator.arguments(node.getArguments());
 
         if (scriptClass == null) {
             Class<?> hostClass = interpreter.resolveHostClass(node.getType().getName());
@@ -322,13 +322,5 @@ public final class ExpressionEvaluator extends AbstractASTVisitor<Object> {
     @Override
     public Object visitSwitchExpression(SwitchExpression node) {
         return switchMatcher.evaluate(node);
-    }
-
-    private List<Object> convertArgs(List<Expression> expressions) {
-        List<Object> args = new ArrayList<>();
-        for (Expression expr : expressions) {
-            args.add(expr.accept(this));
-        }
-        return args;
     }
 }

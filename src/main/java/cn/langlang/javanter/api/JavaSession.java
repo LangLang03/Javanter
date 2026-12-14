@@ -2,6 +2,7 @@ package cn.langlang.javanter.api;
 
 import cn.langlang.javanter.analyzer.Analysis;
 import cn.langlang.javanter.analyzer.StaticAnalyzer;
+import cn.langlang.javanter.analyzer.StaticAnalyzer.File;
 import cn.langlang.javanter.annotation.AbstractAnnotationProcessor;
 import cn.langlang.javanter.annotation.DataAnnotationProcessor;
 import cn.langlang.javanter.interpreter.Interpreter;
@@ -42,26 +43,40 @@ public final class JavaSession {
 
     public Analysis lint(String text) { return lint(Source.of(text)); }
 
-    public Analysis lint(Source source) {
-        try {
-            return StaticAnalyzer.analyze(source.parse(Parser::parseSource), source.name());
-        } catch (SyntaxException error) {
-            return new Analysis(List.of(error.diagnostic()), List.of());
+    public Analysis lint(Source source) { return lint(List.of(source)); }
+
+    /** All declarations are visible before any bodies are checked. No classes are published. */
+    public Analysis lint(List<Source> sources) {
+        var files = new ArrayList<File>();
+        var reports = new ArrayList<Analysis>();
+        for (var source : sources) {
+            try {
+                files.add(new File(source.name(), source.parse(Parser::parseSource)));
+                reports.add(null);
+            } catch (SyntaxException error) {
+                reports.add(new Analysis(List.of(error.diagnostic()), List.of()));
+            }
         }
+        var checked = StaticAnalyzer.analyzeFiles(files, engine, Set.of("args")).iterator();
+        reports.replaceAll(report -> report == null ? checked.next() : report);
+        return Analysis.combine(reports);
     }
 
     public Program load(String text) { return load(Source.of(text)); }
 
-    public Program load(Source source) {
-        return link(new ParsedSource.Program(source.parse(Parser::parseCompilationUnit)), source.name());
+    public Program load(Source source) { return load(List.of(source)); }
+
+    /** Parse and validate the entire batch before linking the first declaration. */
+    public Program load(List<Source> sources) {
+        var files = sources.stream().map(source -> new File(source.name(),
+                new ParsedSource.Program(source.parse(Parser::parseCompilationUnit)))).toList();
+        return link(files);
     }
 
-    private Program link(ParsedSource.Program program, String file) {
-        var unit = program.unit();
-        var types = engine.load(unit, file);
-        // Declaration linking may visit superclasses first. Choose main in source order.
-        var ordered = unit.getTypeDeclarations().stream().map(type -> types.get(type.getName())).toList();
-        return new Program(engine, ordered);
+    private Program link(List<File> files) {
+        AnalysisException.check(StaticAnalyzer.analyze(files, engine, Set.of()));
+        var units = files.stream().map(file -> new Interpreter.Unit(file.name(), file.source().unit())).toList();
+        return new Program(engine, engine.load(units));
     }
 
     public Program main(String className) { return new Program(engine, List.of(type(className))); }
@@ -72,10 +87,10 @@ public final class JavaSession {
     public Object execute(Source source, String... args) {
         var parsed = source.parse(Parser::parseSource);
         if (parsed instanceof ParsedSource.Program program) {
-            Program loaded = link(program, source.name());
+            Program loaded = link(List.of(new File(source.name(), program)));
             return loaded.entryPoint().isPresent() ? loaded.run(args) : null;
         }
-        return run(Prepared.snippet((ParsedSource.Snippet) parsed), Map.of("args", args.clone())).value();
+        return run(Prepared.snippet((ParsedSource.Snippet) parsed, source.name()), Map.of("args", args.clone())).value();
     }
 
     /** Evaluate exactly one expression. Trailing tokens are rejected. */

@@ -40,17 +40,32 @@ public final class Interpreter implements ExecutionEngine {
         processors.add(Objects.requireNonNull(processor));
     }
 
+    public boolean supportsAnnotation(String name) {
+        return processors.stream().anyMatch(processor -> processor.supportsAnnotation(name));
+    }
+
     public Environment imports(CompilationUnit unit) {
-        return Imports.bind(globals, unit.getImports(), processors);
+        return Imports.bind(this, globals, unit.getImports(), processors);
+    }
+
+    public record Unit(String file, CompilationUnit tree) {}
+
+    public List<ScriptClass> load(List<Unit> units) {
+        return new SourceLinker(this, processors).load(units);
     }
 
     public Map<String, ScriptClass> load(CompilationUnit unit, String file) {
-        Environment symbols = imports(unit);
-        String pkg = unit.getPackageDeclaration() == null ? "" : unit.getPackageDeclaration().getName();
-        var exports = inScope(symbols, () -> DeclarationExecutor.declare(this, symbols, file, pkg,
-                unit.getTypeDeclarations(), processors));
-        exports.forEach(globals::defineClass);
+        var exports = new LinkedHashMap<String, ScriptClass>();
+        for (var type : load(List.of(new Unit(file, unit)))) {
+            exports.put(type.getName(), type);
+            collectTypes(type, exports);
+        }
         return exports;
+    }
+
+    private static void collectTypes(ScriptClass type, Map<String, ScriptClass> exports) {
+        exports.put(type.getQualifiedName(), type);
+        for (var nested : type.getNestedTypes()) collectTypes(nested, exports);
     }
 
     public void declareLocal(TypeDeclaration declaration) {

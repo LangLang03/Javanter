@@ -18,8 +18,8 @@ public final class ReflectionMatcher {
             float.class, double.class);
 
     // ClassValue preserves class-loader identity and lets a closed host loader be reclaimed.
-    private static final ClassValue<Map<String, List<Method>>> METHODS = new ClassValue<>() {
-        @Override protected Map<String, List<Method>> computeValue(Class<?> type) {
+    private static final ClassValue<Map<String, Overloads>> METHODS = new ClassValue<>() {
+        @Override protected Map<String, Overloads> computeValue(Class<?> type) {
             var names = new HashMap<String, List<Method>>();
             for (var method : type.getMethods()) add(names, method);
             for (var owner = type; owner != null; owner = owner.getSuperclass()) {
@@ -27,11 +27,12 @@ public final class ReflectionMatcher {
                     if (!Modifier.isPublic(method.getModifiers())) add(names, method);
                 }
             }
-            names.replaceAll((name, methods) -> {
+            var index = new HashMap<String, Overloads>();
+            names.forEach((name, methods) -> {
                 methods.sort(Comparator.comparing(Method::toString));
-                return List.copyOf(methods);
+                index.put(name, new Overloads(List.copyOf(methods)));
             });
-            return Map.copyOf(names);
+            return Map.copyOf(index);
         }
 
         private void add(Map<String, List<Method>> names, Method method) {
@@ -41,6 +42,25 @@ public final class ReflectionMatcher {
             }
         }
     };
+
+    // A single immutable entry per method name. Never retain argument values, callbacks or
+    // classes from another loader. Only the static/instance paths use these visibility rules.
+    private record Match(Kind kind, Class<?> first, Class<?> second, Method method) {}
+
+    private static final class Overloads {
+        final List<Method> methods;
+        volatile Match last;
+
+        Overloads(List<Method> methods) { this.methods = methods; }
+    }
+
+    private static Class<?> stableType(List<Object> args, int index) {
+        if (index >= args.size()) return void.class;
+        var value = args.get(index);
+        // A one-character string can also match char, unlike other strings.
+        if (value == null || value instanceof String s && s.length() == 1) return null;
+        return value.getClass().getClassLoader() == null ? value.getClass() : null;
+    }
 
     public static Method findBestMatch(Class<?> type, String name, List<Object> args) {
         return findBestMatch(type, name, args, false);
@@ -60,12 +80,24 @@ public final class ReflectionMatcher {
 
     private static Method match(Class<?> type, String name, List<Object> args, boolean nonPublic,
                                 boolean callbacks, Kind kind) {
+        var overloads = METHODS.get(type).get(name);
+        if (overloads == null) return null;
+        Class<?> first = null, second = null;
+        if (kind != Kind.ANY && args != null && args.size() <= 2) {
+            first = stableType(args, 0);
+            second = stableType(args, 1);
+            var hit = overloads.last;
+            if (hit != null && kind == hit.kind && first == hit.first && second == hit.second) return hit.method;
+        }
         var selection = new Selection<Method>(args, callbacks);
-        for (var method : METHODS.get(type).getOrDefault(name, List.of())) {
+        for (var method : overloads.methods) {
             int flags = method.getModifiers();
             if (!nonPublic && !Modifier.isPublic(flags)) continue;
             if (kind != Kind.ANY && Modifier.isStatic(flags) != (kind == Kind.STATIC)) continue;
             selection.consider(method);
+        }
+        if (first != null && second != null && selection.best != null) {
+            overloads.last = new Match(kind, first, second, selection.best);
         }
         return selection.best;
     }

@@ -1,7 +1,6 @@
 package cn.langlang.javanter.interpreter.executor;
 
 import cn.langlang.javanter.ast.declaration.*;
-import cn.langlang.javanter.ast.expression.Expression;
 import cn.langlang.javanter.ast.misc.EnumConstant;
 import cn.langlang.javanter.ast.type.Type;
 import cn.langlang.javanter.interpreter.Interpreter;
@@ -69,7 +68,19 @@ class EnumDeclarationHandler {
                 scriptEnum.addInstanceInitializer(init);
             }
         }
-        
+
+        generateEnumMethods(scriptEnum);
+        // Batch loads must finish linking all sources before running a constant's arguments or constructor.
+        var environment = interpreter.getCurrentEnv();
+        scope.enumInitializers().accept(() -> interpreter.inScope(environment, () -> {
+            initializeConstants(node, scriptEnum, scope);
+            return null;
+        }));
+        return scriptEnum;
+    }
+
+    private void initializeConstants(EnumDeclaration node, ScriptEnum scriptEnum, TypeScope scope) {
+        String name = node.getName();
         int ordinal = 0;
         for (EnumConstant constant : node.getConstants()) {
             ScriptClass constantClass = scriptEnum;
@@ -111,10 +122,6 @@ class EnumDeclarationHandler {
             scope.symbols().defineVariable(constant.getName(), enumObj);
             ordinal++;
         }
-
-        generateEnumMethods(scriptEnum);
-
-        return scriptEnum;
     }
 
     private void generateEnumMethods(ScriptEnum scriptEnum) {

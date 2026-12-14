@@ -1,31 +1,28 @@
 package cn.langlang.javanter.interpreter.executor;
 
+import cn.langlang.javanter.ast.expression.Expression;
 import cn.langlang.javanter.ast.statement.*;
 import cn.langlang.javanter.interpreter.Interpreter;
 import cn.langlang.javanter.runtime.exception.BreakException;
 import cn.langlang.javanter.runtime.exception.ContinueException;
 import java.lang.reflect.Array;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
 /** Labels are arguments on the Java stack, including across nested loops and callbacks. */
 record Loops(Interpreter engine) {
+    private static final int WARMUP_ITERATIONS = 256;
+
     Object run(Statement loop, String label) {
         if (loop instanceof WhileStatement node) {
-            while (engine.toBoolean(engine.evaluateExpression(node.getCondition()))) {
-                if (!iteration(node.getBody(), label)) break;
-            }
+            repeat(node.getCondition(), node.getBody(), List.of(), label);
         } else if (loop instanceof DoStatement node) {
-            do {
-                if (!iteration(node.getBody(), label)) break;
-            } while (engine.toBoolean(engine.evaluateExpression(node.getCondition())));
+            if (iteration(node.getBody(), label)) repeat(node.getCondition(), node.getBody(), List.of(), label);
         } else if (loop instanceof ForStatement node) {
             engine.inScope(engine.getCurrentEnv().push(), () -> {
                 node.getInits().forEach(engine::executeStatement);
-                while (node.getCondition() == null || engine.toBoolean(engine.evaluateExpression(node.getCondition()))) {
-                    if (!iteration(node.getBody(), label)) break;
-                    node.getUpdates().forEach(engine::evaluateExpression);
-                }
+                repeat(node.getCondition(), node.getBody(), node.getUpdates(), label);
                 return null;
             });
         } else if (loop instanceof ForEachStatement node) {
@@ -36,12 +33,23 @@ record Loops(Interpreter engine) {
         return null;
     }
 
+    private void repeat(Expression condition, Statement body, List<Expression> updates, String label) {
+        // Avoid binding short loops. Switch only between complete iterations, before the next test.
+        int warmup = WARMUP_ITERATIONS;
+        while (condition == null || engine.toBoolean(engine.evaluateExpression(condition))) {
+            if (!iteration(body, label)) return;
+            for (int i = 0; i < updates.size(); i++) engine.evaluateExpression(updates.get(i));
+            if (warmup > 0 && --warmup == 0 && IntegralLoop.tryRun(engine.getCurrentEnv(), condition, body, updates)) return;
+        }
+    }
+
     private void each(ForEachStatement node, String label) {
         Object source = Objects.requireNonNull(engine.evaluateExpression(node.getIterable()), "Cannot iterate over null");
         if (source instanceof Iterable<?> values) {
             for (Object value : values) if (!element(node, label, value)) break;
         } else if (source.getClass().isArray()) {
             int size = Array.getLength(source);
+            if (size > WARMUP_ITERATIONS && IntegralLoop.tryEach(engine.getCurrentEnv(), node, source)) return;
             for (int i = 0; i < size; i++) if (!element(node, label, Array.get(source, i))) break;
         } else if (source instanceof Map) {
             throw new IllegalArgumentException("Cannot iterate over a Map directly; use entrySet(), keySet() or values()");

@@ -6,11 +6,13 @@ import cn.langlang.javanter.ast.base.AbstractASTVisitor;
 import cn.langlang.javanter.ast.declaration.*;
 import cn.langlang.javanter.ast.misc.Annotation;
 import cn.langlang.javanter.ast.misc.Modifier;
+import cn.langlang.javanter.ast.misc.SourceTypes;
 import cn.langlang.javanter.ast.type.Type;
 import cn.langlang.javanter.interpreter.Interpreter;
 import cn.langlang.javanter.runtime.environment.Environment;
 import cn.langlang.javanter.runtime.model.*;
 import java.util.*;
+import java.util.function.Consumer;
 
 /** One declaration pass per source or enclosing type. Publication happens after validation. */
 public final class DeclarationExecutor extends AbstractASTVisitor<ScriptClass> {
@@ -27,7 +29,13 @@ public final class DeclarationExecutor extends AbstractASTVisitor<ScriptClass> {
 
     public static Map<String, ScriptClass> declare(Interpreter engine, Environment symbols, String file,
             String pkg, List<TypeDeclaration> types, List<AbstractAnnotationProcessor> processors) {
-        var scope = new TypeScope(symbols, file, pkg, null, new LinkedHashMap<>());
+        return declare(engine, symbols, file, pkg, types, processors, Runnable::run);
+    }
+
+    public static Map<String, ScriptClass> declare(Interpreter engine, Environment symbols, String file,
+            String pkg, List<TypeDeclaration> types, List<AbstractAnnotationProcessor> processors,
+            Consumer<Runnable> enumInitializers) {
+        var scope = new TypeScope(symbols, file, pkg, null, new LinkedHashMap<>(), enumInitializers);
         new DeclarationExecutor(engine, scope, processors).declare(types);
         return scope.exports();
     }
@@ -47,14 +55,7 @@ public final class DeclarationExecutor extends AbstractASTVisitor<ScriptClass> {
     private void link(TypeDeclaration type, Map<String, TypeDeclaration> pending, Set<String> visiting) {
         if (!pending.containsKey(type.getName())) return;
         if (!visiting.add(type.getName())) throw new IllegalArgumentException("Cyclic inheritance: " + type.getName());
-        List<Type> parents = new ArrayList<>();
-        if (type instanceof ClassDeclaration cls) {
-            if (cls.getSuperClass() != null) parents.add(cls.getSuperClass());
-            parents.addAll(cls.getInterfaces());
-        } else if (type instanceof InterfaceDeclaration iface) parents.addAll(iface.getExtendsInterfaces());
-        else if (type instanceof EnumDeclaration enumeration) parents.addAll(enumeration.getInterfaces());
-        else if (type instanceof RecordDeclaration record) parents.addAll(record.getImplementsInterfaces());
-        for (Type parent : parents) {
+        for (Type parent : SourceTypes.parents(type)) {
             var dependency = pending.get(parent.getName());
             if (dependency != null) link(dependency, pending, visiting);
         }

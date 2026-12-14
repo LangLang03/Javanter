@@ -212,6 +212,7 @@ public class ExpressionParser {
 
                     if (reader.match(TokenType.DOT)) {
                         String name = consumeIdentifier("Expected method or field name");
+                        Token member = reader.previous();
 
                         if (reader.match(TokenType.LPAREN)) {
                             List<TypeArgument> typeArgs = new ArrayList<>();
@@ -222,7 +223,7 @@ public class ExpressionParser {
                             }
                             reader.consume(TokenType.RPAREN, "Expected ')' after arguments");
 
-                            expression = new MethodInvocationExpression(reader.previous(), superExpr, typeArgs, name, args);
+                            expression = new MethodInvocationExpression(member, superExpr, typeArgs, name, args);
                         } else {
                             expression = new FieldAccessExpression(reader.previous(), superExpr, name);
                         }
@@ -238,19 +239,21 @@ public class ExpressionParser {
                     // Explicit method type arguments: Type.<T>method(...)
                     List<TypeArgument> typeArgs = typeParser.parseTypeArguments();
                     String name = consumeIdentifier("Expected method name after type arguments");
+                    Token member = reader.previous();
                     if (reader.match(TokenType.LPAREN)) {
                         List<Expression> args = new ArrayList<>();
                         if (!reader.check(TokenType.RPAREN)) {
                             args = parseArgumentList();
                         }
                         reader.consume(TokenType.RPAREN, "Expected ')' after arguments");
-                        expression = new MethodInvocationExpression(reader.previous(), expression,
+                        expression = new MethodInvocationExpression(member, expression,
                             typeArgs, name, args);
                     } else {
                         expression = new FieldAccessExpression(reader.previous(), expression, name);
                     }
                 } else {
                     String name = consumeIdentifier("Expected identifier");
+                    Token member = reader.previous();
 
                     if (reader.match(TokenType.LPAREN)) {
                         List<TypeArgument> typeArgs = new ArrayList<>();
@@ -261,7 +264,7 @@ public class ExpressionParser {
                         }
                         reader.consume(TokenType.RPAREN, "Expected ')' after arguments");
 
-                        expression = new MethodInvocationExpression(reader.previous(), expression, typeArgs, name, args);
+                        expression = new MethodInvocationExpression(member, expression, typeArgs, name, args);
                     } else {
                         expression = new FieldAccessExpression(reader.previous(), expression, name);
                     }

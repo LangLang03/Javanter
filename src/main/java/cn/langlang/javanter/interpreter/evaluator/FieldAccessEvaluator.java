@@ -36,6 +36,8 @@ class FieldAccessEvaluator {
         if (mayBeQualifiedClassName(node)) {
             String dottedName = dottedName(node);
             if (dottedName != null) {
+                var script = interpreter.getCurrentEnv().getClass(dottedName);
+                if (script != null) return script;
                 Class<?> hostClass = typeRegistry.getClassLiteral(dottedName);
                 if (hostClass != null) {
                     return hostClass;

@@ -41,7 +41,7 @@ public class ScriptMethod implements Callable {
         this.name = name;
         this.modifiers = modifiers;
         this.returnType = returnType;
-        this.parameters = parameters != null ? parameters : new ArrayList<>();
+        this.parameters = parameters != null ? Collections.unmodifiableList(parameters) : List.of();
         this.isVarArgs = isVarArgs;
         this.body = body;
         this.declaringClass = declaringClass;
@@ -60,7 +60,7 @@ public class ScriptMethod implements Callable {
         this.name = name;
         this.modifiers = modifiers;
         this.returnType = returnType;
-        this.parameters = parameters != null ? parameters : new ArrayList<>();
+        this.parameters = parameters != null ? Collections.unmodifiableList(parameters) : List.of();
         this.isVarArgs = isVarArgs;
         this.body = body;
         this.declaringClass = declaringClass;
@@ -74,7 +74,7 @@ public class ScriptMethod implements Callable {
     public String getName() { return name; }
     public int getModifiers() { return modifiers; }
     public Type getReturnType() { return returnType; }
-    public List<ParameterDeclaration> getParameters() { return Collections.unmodifiableList(parameters); }
+    public List<ParameterDeclaration> getParameters() { return parameters; }
     public boolean isVarArgs() { return isVarArgs; }
     public BlockStatement getBody() { return body; }
     public ScriptClass getDeclaringClass() { return declaringClass; }

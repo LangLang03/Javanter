@@ -3,16 +3,17 @@ package cn.langlang.javanter.interpreter.executor;
 import cn.langlang.javanter.runtime.environment.Environment;
 import cn.langlang.javanter.runtime.model.ScriptClass;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /** A source-local symbol table. Nested declarations never publish an unqualified alias. */
 record TypeScope(Environment symbols, String file, String prefix, ScriptClass enclosing,
-                 Map<String, ScriptClass> exports) {
+                 Map<String, ScriptClass> exports, Consumer<Runnable> enumInitializers) {
     String qualify(String name) {
         return prefix.isEmpty() ? name : prefix + "." + name;
     }
 
     TypeScope nested(ScriptClass owner) {
-        return new TypeScope(symbols, file, owner.getQualifiedName(), owner, exports);
+        return new TypeScope(symbols, file, owner.getQualifiedName(), owner, exports, enumInitializers);
     }
 
     void register(ScriptClass type) {

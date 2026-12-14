@@ -6,8 +6,8 @@ import cn.langlang.javanter.analyzer.Diagnostic;
 public final class SyntaxException extends IllegalArgumentException {
     private final Diagnostic diagnostic;
 
-    SyntaxException(String file, int line, int column, String message, Throwable cause) {
-        this(new Diagnostic(Diagnostic.Severity.ERROR, line, column, file, null, null, message), cause);
+    SyntaxException(String file, int line, int column, String message, Diagnostic.Code code, Throwable cause) {
+        this(new Diagnostic(Diagnostic.Severity.ERROR, line, column, file, null, null, message, code), cause);
     }
 
     private SyntaxException(Diagnostic diagnostic, Throwable cause) {

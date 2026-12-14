@@ -41,6 +41,15 @@ expect_failure 1 --lint "$work/invalid.java"
 grep -Fq 'invalid.java:1:' "$work/err"
 expect_failure 2 --unknown
 
+printf 'class App extends Base { static void main(String[] a) { System.out.println(value()); } }\n' > "$work/App.java"
+printf 'class Base { static int value() { return 42; } }\n' > "$work/Base.java"
+java -jar "$jar" --lint "$work/App.java" "$work/Base.java"
+java -jar "$jar" "$work/App.java" "$work/Base.java" | grep -qx 42
+printf 'System.out.println("ran");\nSystem.out.println(missing);\n' > "$work/partial.java"
+expect_failure 1 "$work/partial.java"
+[[ ! -s "$work/out" ]]
+grep -Fq 'partial.java:2:20: error [SYM001]' "$work/err"
+
 for doc in README.md README_zh.md; do
     awk '/^```java$/ { printing=1; next } /^```$/ { printing=0 } printing' "$doc" > "$work/Demo.java"
     javac -encoding UTF-8 --release 17 -cp "$jar" -d "$work" "$work/Demo.java"

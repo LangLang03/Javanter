@@ -116,8 +116,8 @@ public final class StatementExecutor extends AbstractASTVisitor<Object> {
         for (var variable : node.getDeclarators()) {
             Object value = variable.getInitializer() == null ? null : engine.evaluateExpression(variable.getInitializer());
             boolean readOnly = (node.getModifiers() & Modifier.FINAL) != 0 && variable.getInitializer() != null;
-            engine.getCurrentEnv().define(variable.getName(), ValueConversions.initialValue(type, value),
-                    next -> ValueConversions.coerce(next, type), readOnly);
+            engine.getCurrentEnv().defineVariable(variable.getName(), ValueConversions.initialValue(type, value),
+                    type == null || type.isArray() ? null : type.getName(), readOnly);
         }
         return null;
     }

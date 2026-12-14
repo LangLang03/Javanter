@@ -10,6 +10,45 @@ class DispatchContractTest {
     private final JavaSession session = new JavaSession();
 
     @Test
+    void implicitCallsKeepVirtualDispatchAndOverloadsInArrayLoops() {
+        session.load("""
+                class Base {
+                    int next(int i) { return i + 1; }
+                    long next(long i) { return i + 3; }
+                    long run() {
+                        int[] a = new int[600];
+                        long sum = 0;
+                        for (int i = 0; i < a.length; i++) { a[i] = next(i); sum += a[i]; }
+                        return sum + next(0L);
+                    }
+                }
+                class Child extends Base { int next(int i) { return i + 2; } }
+                """);
+        assertEquals(180303L, session.eval("new Base().run()"));
+        assertEquals(180903L, session.eval("new Child().run()"));
+    }
+
+    @Test
+    void directReturnsPreserveNullParametersFinallyAndExceptionFrames() {
+        session.load("""
+                class Calls {
+                    static int visits;
+                    static Object identity(Object x) { return x; }
+                    static int nested() { try { return 4; } finally { visits++; } }
+                    static int broken(int x) { return 1 / x; }
+                    static int outer() { return broken(0); }
+                }
+                """);
+        assertNull(session.eval("Calls.identity(null)"));
+        assertEquals(4, session.eval("Calls.nested()"));
+        assertEquals(1, session.eval("Calls.visits"));
+        var error = assertThrows(InterpreterException.class, () -> session.eval("Calls.outer()"));
+        assertInstanceOf(ArithmeticException.class, error.getCause());
+        assertEquals(List.of("broken", "outer"), error.getInterpreterStackTrace().stream()
+                .map(frame -> frame.getMethodName()).toList());
+    }
+
+    @Test
     void boundReferenceEvaluatesOnceAndRetainsOriginalReceiver() {
         session.load("""
                 class Box {

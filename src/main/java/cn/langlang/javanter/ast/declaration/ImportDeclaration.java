@@ -19,6 +19,16 @@ public class ImportDeclaration extends ASTNode {
     public String getName() { return name; }
     public boolean isStatic() { return isStatic; }
     public boolean isAsterisk() { return isAsterisk; }
+
+    /** Class or package being imported, without the trailing static member. */
+    public String ownerName() {
+        int dot = name.lastIndexOf('.');
+        return isStatic && !isAsterisk && dot >= 0 ? name.substring(0, dot) : name;
+    }
+
+    public String memberName() {
+        return isStatic && !isAsterisk ? name.substring(name.lastIndexOf('.') + 1) : null;
+    }
     
     @Override
     public <R> R accept(ASTVisitor<R> visitor) {

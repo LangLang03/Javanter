@@ -1,8 +1,12 @@
 package cn.langlang.javanter;
 
+import cn.langlang.javanter.analyzer.Analysis;
+import cn.langlang.javanter.analyzer.Diagnostic;
+import cn.langlang.javanter.api.AnalysisException;
 import cn.langlang.javanter.api.JavaSession;
 import cn.langlang.javanter.api.Program;
 import cn.langlang.javanter.api.Source;
+import cn.langlang.javanter.api.SyntaxException;
 import cn.langlang.javanter.runtime.exception.InterpreterException;
 import java.io.*;
 import java.net.URL;
@@ -16,7 +20,7 @@ public final class Main {
     private static final String HELP = """
             Usage: javanter [options] FILE.java... [-- ARG...]
               --main CLASS    Select an entry point by class name
-              --lint          Analyze each file without running it
+              --lint          Analyze all files together without running them
               --class-path P  Add directories or JARs to the host class path
               --help          Show this help
               --version       Show version""";
@@ -50,10 +54,15 @@ public final class Main {
         try (var loader = options.loader(previous)) {
             if (loader != null) caller.setContextClassLoader(loader);
             return execute(options, out, err);
-        } catch (InterpreterException error) {
-            err.println(error.getFullStackTrace());
-        } catch (IOException | RuntimeException | AssertionError | LinkageError error) {
-            err.println("Error: " + error.getMessage());
+        } catch (IOException error) {
+            err.println("I/O error [IO001]: " + error.getMessage());
+        } catch (RuntimeException | AssertionError | LinkageError error) {
+            var reason = error instanceof InterpreterException && error.getCause() != null ? error.getCause() : error;
+            var frames = error instanceof InterpreterException failure ? failure.getInterpreterStackTrace() : List.of();
+            if (frames.isEmpty() && options.files.size() == 1) err.print(options.files.get(0) + ": ");
+            String detail = reason.getMessage() == null ? "" : ": " + reason.getMessage();
+            err.println("Runtime error [RUN001]: " + reason.getClass().getSimpleName() + detail);
+            frames.forEach(err::println);
         } finally {
             caller.setContextClassLoader(previous);
         }
@@ -62,29 +71,57 @@ public final class Main {
 
     private static int execute(Options options, PrintStream out, PrintStream err) throws IOException {
         var session = new JavaSession().withDataAnnotations();
-        Program entry = null;
-        boolean failed = false;
+        var sources = new ArrayList<Source>();
+        for (Path file : options.files) sources.add(Source.read(file));
         String[] args = options.arguments.toArray(String[]::new);
-        for (Path file : options.files) {
-            var source = Source.read(file);
-            if (options.lint) {
-                var report = session.lint(source);
-                report.errors().forEach(err::println);
-                report.warnings().forEach(out::println);
-                failed |= report.hasErrors();
-            } else if (options.files.size() == 1 && options.main == null) {
-                session.execute(source, args);
+        try {
+            if (options.lint) return report(session.lint(sources), sources, out, err);
+            if (sources.size() == 1 && options.main == null) {
+                session.execute(sources.get(0), args);
                 return 0;
-            } else {
-                Program program = session.load(source);
-                if (entry == null && program.entryPoint().isPresent()) entry = program;
             }
+            Program entry = session.load(sources);
+            if (options.main != null) {
+                try {
+                    entry = session.main(options.main);
+                } catch (IllegalArgumentException missing) {
+                    err.println("Entry error [ENT001]: " + missing.getMessage());
+                    return 1;
+                }
+            }
+            if (entry.entryPoint().isEmpty()) {
+                err.println("Entry error [ENT002]: No static main(String[]) entry point");
+                return 1;
+            }
+            entry.run(args);
+            return 0;
+        } catch (SyntaxException failure) {
+            return report(new Analysis(List.of(failure.diagnostic()), List.of()), sources, out, err);
+        } catch (AnalysisException failure) {
+            return report(failure.analysis(), sources, out, err);
         }
-        if (options.lint) return failed ? 1 : 0;
-        if (options.main != null) entry = session.main(options.main);
-        if (entry == null) throw new IllegalArgumentException("No main method found");
-        entry.run(args);
-        return 0;
+    }
+
+    private static int report(Analysis analysis, List<Source> sources, PrintStream out, PrintStream err) {
+        if (!analysis.hasErrors() && !analysis.hasWarnings()) return 0;
+        var lines = new HashMap<String, List<String>>();
+        for (var source : sources) lines.put(source.name(), source.text().lines().toList());
+        for (var diagnostic : analysis.errors()) printDiagnostic(diagnostic, lines, err);
+        for (var diagnostic : analysis.warnings()) printDiagnostic(diagnostic, lines, out);
+        (analysis.hasErrors() ? err : out).printf("%d error(s), %d warning(s)%n",
+                analysis.errors().size(), analysis.warnings().size());
+        return analysis.hasErrors() ? 1 : 0;
+    }
+
+    private static void printDiagnostic(Diagnostic diagnostic, Map<String, List<String>> lines, PrintStream stream) {
+        stream.println(diagnostic);
+        var source = lines.get(diagnostic.fileName());
+        int index = diagnostic.line() - 1;
+        if (source == null || index < 0 || index >= source.size()) return;
+        String line = source.get(index);
+        int column = Math.min(line.length(), Math.max(0, diagnostic.column() - 1));
+        stream.println("    " + line);
+        stream.println("    " + line.substring(0, column).replaceAll("[^\\t]", " ") + "^");
     }
 
     private static final class Options {

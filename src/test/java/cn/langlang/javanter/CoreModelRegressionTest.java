@@ -372,6 +372,22 @@ public class CoreModelRegressionTest {
         assertArrayEquals(new int[][]{{1, 2}, {3, 4}}, (int[][]) converted);
     }
 
+    @Test
+    void addingBindingsPreservesTheFirstSlotAndDeclarationOrder() {
+        Environment scope = new Environment().push();
+        scope.defineVariable("x", null);
+        assertTrue(scope.hasVariable("x"));
+        scope.defineVariable("x", 2, "long");
+        var first = scope.resolve("x");
+        scope.defineReader("y", () -> first.get());
+        scope.defineVariable("z", 5);
+        assertSame(first, scope.resolve("x"));
+        first.set(7);
+        assertEquals(7L, scope.getVariable("y"));
+        assertEquals(List.of("x", "y", "z"), new ArrayList<>(scope.getLocalVariables().keySet()));
+        assertThrows(IllegalArgumentException.class, () -> scope.defineVariable("y", 0));
+    }
+
     // ---------- M15: this-object binding can be reset ----------
 
     @Test

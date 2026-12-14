@@ -4,6 +4,10 @@ import cn.langlang.javanter.annotation.AbstractAnnotationProcessor;
 import cn.langlang.javanter.ast.declaration.ImportDeclaration;
 import cn.langlang.javanter.runtime.ClassLoading;
 import cn.langlang.javanter.runtime.environment.Environment;
+import cn.langlang.javanter.runtime.model.Callable;
+import cn.langlang.javanter.runtime.model.ScriptClass;
+import cn.langlang.javanter.runtime.model.ScriptEnum;
+import cn.langlang.javanter.runtime.model.ScriptMethod;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.*;
@@ -13,18 +17,16 @@ import java.util.function.UnaryOperator;
 final class Imports {
     private Imports() {}
 
-    static Environment bind(Environment globals, List<ImportDeclaration> imports,
+    static Environment bind(Interpreter engine, Environment globals, List<ImportDeclaration> imports,
                             List<AbstractAnnotationProcessor> processors) {
         Environment scope = globals.push();
         var explicit = new HashMap<String, String>();
         for (var declaration : imports) {
             String name = declaration.getName();
             if (declaration.isStatic()) {
-                int dot = name.lastIndexOf('.');
-                if (dot < 0) throw new IllegalArgumentException("Invalid static import " + name);
-                String owner = declaration.isAsterisk() ? name : name.substring(0, dot);
-                String member = declaration.isAsterisk() ? null : name.substring(dot + 1);
-                bindStatic(scope, load(owner), member);
+                var script = globals.getClass(declaration.ownerName());
+                if (script != null) bindScript(engine, scope, script, declaration.memberName());
+                else bindStatic(scope, load(declaration.ownerName()), declaration.memberName());
             } else if (declaration.isAsterisk()) {
                 scope.importPackage(name);
             } else {
@@ -41,6 +43,40 @@ final class Imports {
             }
         }
         return scope;
+    }
+
+    /** Keep imported values live. Neither binding nor lint may run a class initializer. */
+    static void bindScript(Interpreter engine, Environment scope, ScriptClass owner, String member) {
+        for (var type = owner; type != null; type = type.getSuperClass()) {
+            type.getMethods().forEach((name, methods) -> {
+                if (member != null && !member.equals(name) || methods.stream().noneMatch(ScriptMethod::isStatic)) return;
+                scope.defineVariable(name, (Callable) (context, target, args) -> {
+                    var method = owner.getMethod(name, args);
+                    if (method == null || !method.isStatic()) throw new IllegalArgumentException("No static method " + name);
+                    AccessController.checkMethodAccess(method, owner, context.getCurrentEnv());
+                    engine.initializeClass(method.getDeclaringClass());
+                    return engine.invokeMethod(null, method, args);
+                });
+            });
+            type.getFields().forEach((name, field) -> {
+                if (member != null && !member.equals(name) || !field.isStatic() || owner.getField(name) != field) return;
+                scope.defineReader(name, () -> {
+                    AccessController.checkFieldAccess(field, owner, engine.getCurrentEnv());
+                    engine.initializeClass(field.getDeclaringClass());
+                    return field.getDeclaringClass().staticValue(name);
+                });
+            });
+        }
+        if (owner instanceof ScriptEnum enumeration) {
+            var declaration = (cn.langlang.javanter.ast.declaration.EnumDeclaration) owner.getAstNode();
+            for (var constant : declaration.getConstants()) {
+                String name = constant.getName();
+                if (member == null || member.equals(name)) scope.defineReader(name, () -> {
+                    engine.initializeClass(owner);
+                    return enumeration.getConstant(name);
+                });
+            }
+        }
     }
 
     private static Class<?> load(String name) {

@@ -102,7 +102,10 @@ public final class MethodResolver {
 
     /** Resolves the most specific method for the given argument list. */
     public static ScriptMethod getMethod(ScriptClass type, String name, List<Object> args) {
-        List<ScriptMethod> candidates = getMethods(type, name);
+        // Without a superclass there are no inherited overloads to merge or filter.
+        List<ScriptMethod> candidates = type.getSuperClass() == null
+                ? type.getMethods().get(name) : getMethods(type, name);
+        if (candidates == null) return null;
         ScriptMethod bestMatch = null;
         int bestScore = MATCH_SCORE_NONE;
 

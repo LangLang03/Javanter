@@ -1,6 +1,9 @@
 package cn.langlang.javanter.interpreter.evaluator;
 
 import cn.langlang.javanter.ast.expression.Expression;
+import cn.langlang.javanter.ast.expression.IdentifierExpression;
+import cn.langlang.javanter.runtime.model.RuntimeObject;
+import cn.langlang.javanter.runtime.model.ScriptEnum;
 import cn.langlang.javanter.ast.misc.CaseLabel;
 import cn.langlang.javanter.ast.misc.Pattern;
 import cn.langlang.javanter.interpreter.Interpreter;
@@ -145,7 +148,13 @@ public final class SwitchMatcher {
         }
 
         for (Expression value : label.getValues()) {
-            if (matchConstant(selector, evaluator.apply(value)) && guardPasses(label, null)) {
+            Object constant = null;
+            if (selector instanceof RuntimeObject instance && value instanceof IdentifierExpression id) {
+                var owner = instance.getScriptClass();
+                if (!(owner instanceof ScriptEnum)) owner = owner.getSuperClass();
+                if (owner instanceof ScriptEnum enumeration) constant = enumeration.getConstant(id.getName());
+            }
+            if (matchConstant(selector, constant != null ? constant : evaluator.apply(value)) && guardPasses(label, null)) {
                 return new MatchResult(true, Collections.emptyMap());
             }
         }

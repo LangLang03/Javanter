@@ -20,9 +20,27 @@ class HostDispatchTest {
         public static String collision(Object value) { return "static"; }
         public String collision(String value) { return "instance"; }
         public static Object first(Object... values) { return values[0]; }
+        public static char character(char c) { return c; }
     }
 
     private final JavaSession session = new JavaSession().bind("Host", Overloads.class);
+
+    @Test
+    void repeatedDispatchChecksBothArgumentsArityAndValueDependentConversions() {
+        for (int i = 0; i < 3; i++) {
+            assertEquals(2, session.eval("Math.max(1, 2)"));
+            assertEquals(3L, session.eval("Math.max(1, 3L)"));
+            assertEquals(4.0, session.eval("Math.max(4.0, 3L)"));
+            assertEquals("int[]", session.eval("Host.pick()"));
+            assertEquals("long", session.eval("Host.pick(2)"));
+            assertEquals("int[]", session.eval("Host.pick(2, 3)"));
+            assertEquals("String", session.eval("Host.pick(null)"));
+            assertEquals('a', session.eval("Host.character(\"a\")"));
+            assertThrows(RuntimeException.class, () -> session.eval("Host.character(\"ab\")"));
+            assertEquals("static", session.eval("Host.collision(\"abc\")"));
+            assertEquals("instance", session.eval("new Host(1).collision(\"abc\")"));
+        }
+    }
 
     @Test
     void numericWideningAndExactTypesBeatPackingAndObjectFallback() {

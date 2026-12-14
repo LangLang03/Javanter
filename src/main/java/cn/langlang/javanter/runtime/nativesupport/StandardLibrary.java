@@ -28,7 +28,7 @@ public final class StandardLibrary {
     }
 
     public Object invokeMethod(Object target, String methodName, List<Object> args) {
-        Objects.requireNonNull(target, "Cannot call " + methodName + " on null");
+        if (target == null) throw new NullPointerException("Cannot call " + methodName + " on null");
         if (target instanceof RuntimeObject && ((RuntimeObject) target).hasHostObject()) {
             // Script object extending a host class (e.g. anonymous Thread).
             return invokeMethod(((RuntimeObject) target).getHostObject(), methodName, args);

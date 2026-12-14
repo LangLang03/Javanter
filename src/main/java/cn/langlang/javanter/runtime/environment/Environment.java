@@ -5,7 +5,6 @@ import cn.langlang.javanter.ast.misc.Modifier;
 import cn.langlang.javanter.runtime.model.RuntimeObject;
 import cn.langlang.javanter.runtime.model.ScriptClass;
 import cn.langlang.javanter.runtime.ExecutionContext;
-import cn.langlang.javanter.runtime.ValueConversions;
 import java.util.*;
 import java.util.function.UnaryOperator;
 import java.util.function.Supplier;
@@ -15,8 +14,11 @@ import cn.langlang.javanter.runtime.ClassLoading;
 public final class Environment {
     private final Environment parent;
     private final ExecutionContext context;
-    private final Map<String, Variable> variables = new LinkedHashMap<>();
-    private final Map<String, ScriptClass> classes = new HashMap<>();
+    // Single-parameter calls, loop counters and catch blocks need only one binding.
+    private Variable single;
+    private Map<String, Variable> variables;
+    private Map<String, ScriptClass> classes;
+    private boolean captured;
     private Set<String> packages;
     private RuntimeObject thisObject;
     private ScriptClass currentClass;
@@ -36,9 +38,45 @@ public final class Environment {
     public ExecutionContext context() { return context; }
     public Environment push() { return new Environment(this, context); }
 
+    private Variable local(String name) {
+        if (single != null) return single.name.equals(name) ? single : null;
+        return variables == null ? null : variables.get(name);
+    }
+
+    private void put(Variable slot) {
+        if (variables == null) {
+            if (single == null || single.name.equals(slot.name)) {
+                single = slot;
+                return;
+            }
+            variables = new LinkedHashMap<>();
+            variables.put(single.name, single);
+            single = null;
+        }
+        variables.put(slot.name, slot);
+    }
+
+    /** Closures can observe their enclosing locals from a different thread. */
+    public Environment capture() {
+        for (var scope = this; scope.parent != null && !scope.captured; scope = scope.parent) {
+            scope.captured = true;
+        }
+        return this;
+    }
+
     public Variable resolve(String name) {
+        return resolve(name, false);
+    }
+
+    /** Only uncaptured, non-global locals may be cached across loop iterations. */
+    public Variable resolvePrivateLocal(String name) {
+        return resolve(name, true);
+    }
+
+    private Variable resolve(String name, boolean privateOnly) {
         for (var scope = this; scope != null; scope = scope.parent) {
-            var slot = scope.variables.get(name);
+            if (privateOnly && (scope.captured || scope.parent == null)) return null;
+            var slot = scope.local(name);
             if (slot != null) return slot;
         }
         return null;
@@ -56,18 +94,22 @@ public final class Environment {
     }
 
     public void defineVariable(String name, Object value, String type) {
-        define(name, value, next -> ValueConversions.coerce(next, type), false);
+        defineVariable(name, value, type, false);
+    }
+
+    public void defineVariable(String name, Object value, String type, boolean readOnly) {
+        define(name, value, new Variable.Coercion(type), readOnly);
     }
 
     public void define(String name, Object value, UnaryOperator<Object> converter, boolean readOnly) {
         Objects.requireNonNull(name, "name");
-        var old = variables.get(name);
+        var old = local(name);
         if (old != null) old.checkWritable();
-        variables.put(name, new Variable(name, value, converter, readOnly));
+        put(new Variable(name, value, converter, readOnly));
     }
 
     public void defineReader(String name, Supplier<Object> reader) {
-        variables.put(name, new Variable(name, Objects.requireNonNull(reader)));
+        put(new Variable(Objects.requireNonNull(name), Objects.requireNonNull(reader)));
     }
 
     public void importPackage(String name) {
@@ -98,12 +140,14 @@ public final class Environment {
 
     public Map<String, Object> getLocalVariables() {
         var copy = new LinkedHashMap<String, Object>();
-        variables.forEach((name, slot) -> copy.put(name, slot.get()));
+        if (single != null) copy.put(single.name, single.get());
+        if (variables != null) variables.forEach((name, slot) -> copy.put(name, slot.get()));
         return copy;
     }
 
     public ScriptClass getClass(String name) {
         for (var scope = this; scope != null; scope = scope.parent) {
+            if (scope.classes == null) continue;
             var type = scope.classes.get(name);
             if (type != null) return type;
         }
@@ -112,6 +156,7 @@ public final class Environment {
 
     public void defineClass(String name, ScriptClass scriptClass) {
         if (scriptClass.getEnvironment() == null) scriptClass.setEnvironment(this);
+        if (classes == null) classes = new HashMap<>();
         classes.put(name, scriptClass);
     }
 
@@ -171,8 +216,7 @@ public final class Environment {
                                      ScriptClass superClass, List<ScriptClass> interfaces) {
         ScriptClass scriptClass = new ScriptClass(name, qualifiedName, modifiers,
                 superClass, interfaces, null);
-        scriptClass.setEnvironment(this);
-        classes.put(name, scriptClass);
+        defineClass(name, scriptClass);
         if (qualifiedName != null && !qualifiedName.equals(name)) {
             classes.put(qualifiedName, scriptClass);
         }
@@ -186,8 +230,7 @@ public final class Environment {
     public ScriptClass registerRecord(String name, int modifiers) {
         int recordModifiers = modifiers | Modifier.FINAL | Modifier.RECORD;
         ScriptClass recordClass = new ScriptClass(name, name, recordModifiers, null, new ArrayList<>(), null);
-        recordClass.setEnvironment(this);
-        classes.put(name, recordClass);
+        defineClass(name, recordClass);
         return recordClass;
     }
 
@@ -198,7 +241,6 @@ public final class Environment {
     public ScriptClass registerSealedClass(String name, int modifiers, String... permittedSubtypes) {
         int sealedModifiers = modifiers | Modifier.SEALED;
         ScriptClass sealedClass = new ScriptClass(name, name, sealedModifiers, null, new ArrayList<>(), null);
-        sealedClass.setEnvironment(this);
 
         if (permittedSubtypes != null && permittedSubtypes.length > 0) {
             List<Type> permits = new ArrayList<>();
@@ -208,7 +250,7 @@ public final class Environment {
             sealedClass.setPermittedSubtypes(permits);
         }
 
-        classes.put(name, sealedClass);
+        defineClass(name, sealedClass);
         return sealedClass;
     }
 }

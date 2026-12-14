@@ -31,12 +31,16 @@ java -jar build/libs/*.jar greet.java -- Ada
 
 | 需求 | 用法 |
 | --- | --- |
-| 检查语法和常见错误，逐个分析文件，不执行代码 | `java -jar build/libs/*.jar --lint scripts/*.java` |
+| 联合检查所有文件，不执行代码 | `java -jar build/libs/*.jar --lint scripts/*.java` |
 | 加载多个文件，指定入口类 | `java -jar build/libs/*.jar --main App Utils.java App.java` |
 | 让脚本使用外部 JAR | `java -jar build/libs/*.jar --class-path lib/tools.jar App.java` |
 | 查看全部选项 | `java -jar build/libs/*.jar --help` |
 
-源文件使用 UTF-8。多文件模式按命令行顺序加载类，请把依赖放在前面。默认运行找到的第一个 `static main(String[])` 或 `static main(String...)`，`--` 后的参数原样传入。单个文件如果只有类型声明且没有入口，加载后就会退出。
+源文件使用 UTF-8。多文件运行时将相关的编译单元一起传入。类型可以引用后面文件的声明，每个文件的导入和局部变量各自独立。默认运行找到的第一个 `static main(String[])` 或 `static main(String...)`，`--` 后的参数原样传入。单个文件如果只有类型声明且没有入口，加载后就会退出。
+
+执行和 `--lint` 都会在脚本语句或枚举构造器运行前检查本批源码。静态错误会阻止执行，只有警告时仍可运行。只想查看诊断时，可以使用 `java -jar build/libs/*.jar --lint App.java Helper.java`。
+
+诊断包含文件名、行列、严重程度、编号和对应源码。`LEX` 和 `SYN` 分别表示词法和语法错误，`SYM` 表示符号或成员问题，`IMP` 表示导入问题，`TYP` 表示类型或参数数量问题，`ACC` 表示静态访问问题。Lint 将错误写到标准错误流，将警告（`WRN`）写到标准输出。运行时错误（`RUN001`）会显示异常类型和可用的脚本调用栈。
 
 退出码 `0` 表示成功，`1` 表示读取、检查或执行失败，`2` 表示命令行参数有误。
 
@@ -78,10 +82,13 @@ total=100, shipping=0
 | 注册脚本可调用的 Java 函数 | `session.function("twice", values -> 2 * (int) values.get(0))` |
 | 从文件运行脚本并传参 | `session.execute(Source.read(path), "Ada")` |
 | 加载类后调用静态方法 | `session.load(Source.read(path))`，再调用 `session.callStatic("HelloTest", "add", 2, 3)` |
-| 检查源码并获取诊断 | `var report = session.lint(source);`，再读取 `report.errors()` 和 `report.warnings()` |
+| 联合检查多个文件 | `var report = session.lint(List.of(app, helper));`，再读取 `report.errors()` 和 `report.warnings()` |
+| 加载多个编译单元 | `var program = session.load(List.of(app, helper));`，再调用 `program.run()` |
 
 `Source.read(path)` 按 UTF-8 读取 `java.nio.file.Path` 指向的文件。`Source` 和 `JavaSession` 在同一个包里。会话会保留绑定、已加载的类和静态字段，每次执行片段都会创建新的局部变量。需要隔离状态时，请分别创建会话。
 
+单个文件仍可使用 `session.lint(source)` 和 `session.load(source)`。`Diagnostic.code().id()` 返回稳定的编号，如 `SYM001`。执行入口遇到词法或语法错误会抛出 `SyntaxException`，通过 `diagnostic()` 获取诊断。静态分析错误会抛出 `AnalysisException`，通过 `analysis()` 获取报告。`Prepared` 每次运行都会根据当前会话和输入变量名进行检查。
+
 ## 语言支持
 
-Javanter 支持 Java 的一部分语法，包括类、接口、枚举、记录类、Lambda、方法引用和 `switch` 表达式。重载选择依赖运行时值，装箱类型的比较和引用相等判断可能与 Java 不同。`--lint` 只分析单个文件，无法完成 `javac` 的全部类型检查。
+Javanter 支持 Java 的一部分语法，包括类、接口、枚举、记录类、Lambda、方法引用和 `switch` 表达式。重载选择依赖运行时值，装箱类型的比较和引用相等判断可能与 Java 不同。静态分析仅覆盖 `javac` 的部分检查。动态调用、反射以及除零等依赖运行时数据的错误仍可能在执行期间发生，之前发生的副作用会保留。

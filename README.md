@@ -31,12 +31,16 @@ java -jar build/libs/*.jar greet.java -- Ada
 
 | Task | Command |
 | --- | --- |
-| Check each file for syntax and common errors without executing it | `java -jar build/libs/*.jar --lint scripts/*.java` |
+| Check all files together without running code | `java -jar build/libs/*.jar --lint scripts/*.java` |
 | Load several files and select an entry class | `java -jar build/libs/*.jar --main App Utils.java App.java` |
 | Use an external JAR in a script | `java -jar build/libs/*.jar --class-path lib/tools.jar App.java` |
 | List all options | `java -jar build/libs/*.jar --help` |
 
-Save source files as UTF-8. When loading multiple files, list dependencies first. Javanter runs the first `static main(String[])` or `static main(String...)` it finds by default and forwards everything after `--` unchanged. A single file containing only type declarations and no entry point loads and exits successfully.
+Save source files as UTF-8. Pass related compilation units together. Types can reference declarations in later files. Imports and local variables stay in their own source scopes. Javanter runs the first `static main(String[])` or `static main(String...)` it finds by default and forwards everything after `--` unchanged. A single file containing only type declarations and no entry point loads and exits successfully.
+
+Both execution and `--lint` check the supplied sources before any script statements or enum constructors run. A static error stops execution. Warnings alone allow it. To inspect the diagnostics without loading classes, run `java -jar build/libs/*.jar --lint App.java Helper.java`.
+
+Diagnostics show the file, line, column, severity, code and source line. `LEX` and `SYN` identify lexical and syntax errors, `SYM` covers names and members, `IMP` covers imports, `TYP` covers types and argument counts, and `ACC` identifies invalid static access. Lint sends errors to stderr and warnings (`WRN`) to stdout. Runtime failures (`RUN001`) include the exception type and available script frames.
 
 Exit codes are `0` for success, `1` for a file, analysis or execution error and `2` for invalid command-line arguments.
 
@@ -78,10 +82,13 @@ total=100, shipping=0
 | Register a Java function for scripts to call | `session.function("twice", values -> 2 * (int) values.get(0))` |
 | Run a script from a file with arguments | `session.execute(Source.read(path), "Ada")` |
 | Load a class and call a static method | `session.load(Source.read(path))` followed by `session.callStatic("HelloTest", "add", 2, 3)` |
-| Check source and read diagnostics | `var report = session.lint(source);` then read `report.errors()` and `report.warnings()` |
+| Check multiple sources | `var report = session.lint(List.of(app, helper));` then read `report.errors()` and `report.warnings()` |
+| Load multiple compilation units | `var program = session.load(List.of(app, helper));` then `program.run()` |
 
 `Source.read(path)` reads a `java.nio.file.Path` as UTF-8. `Source` is in the same package as `JavaSession`. A session keeps its bindings, loaded classes and static fields across calls. Each snippet gets fresh locals. Create separate sessions for callers that need independent state.
 
+The single-source forms `session.lint(source)` and `session.load(source)` are also available. `Diagnostic.code().id()` returns a stable identifier such as `SYM001`. Execution throws `SyntaxException` for lexical or syntax failures and `AnalysisException` for static errors. Read `diagnostic()` or `analysis()` respectively. Prepared code is checked against the session and input names at each run.
+
 ## Language support
 
-Javanter supports a subset of Java, including classes, interfaces, enums, records, lambdas, method references and `switch` expressions. It selects overloads using runtime values. Boxed comparisons and reference equality can differ from Java. `--lint` analyzes one file at a time and covers only part of the type checking that `javac` performs.
+Javanter supports a subset of Java, including classes, interfaces, enums, records, lambdas, method references and `switch` expressions. It selects overloads using runtime values. Boxed comparisons and reference equality can differ from Java. Static analysis covers a subset of `javac` checks. Dynamic dispatch, reflection and data-dependent errors such as division by zero can still fail at runtime. Earlier side effects are retained in that case.

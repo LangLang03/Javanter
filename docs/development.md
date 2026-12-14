@@ -24,11 +24,30 @@ Run the included Gradle wrapper from the repository root with JDK 17 or 21. On W
 | CLI options, class paths and exit codes | `Main.run` | `CliContractTest` |
 | Sessions, inputs, results and prepared code | `api/JavaSession`, `Prepared`, `Input`, `Execution` | `JavaSessionTest`, `PreparedTest` |
 | Tokens, syntax and node definitions | `lexer/`, `parser/`, `ast/` | `LexerTest`, `Java17SyntaxTest` |
-| Static analysis and diagnostics | `analyzer/StaticAnalyzer`, `Diagnostic` | `StaticAnalysisTest` |
+| Static analysis and diagnostics | `analyzer/StaticAnalyzer`, `Diagnostic` | `StaticAnalysisTest`, `BatchAnalysisTest`, `CliContractTest` |
 | Type declarations, imports and initialization | `interpreter/executor/DeclarationExecutor`, `Imports`, `ClassInitializer` | `ImportContractTest`, `InitializationContractTest` |
 | Operators, assignments and short-circuiting | `interpreter/evaluator/ExpressionEvaluator`, `Locations`, `Operators`, `runtime/NumericUtils` | `OperatorContractTest` |
-| Loops, exceptions and resource cleanup | `interpreter/executor/StatementExecutor`, `Loops`, `TryBlocks` | `EngineContractTest` |
+| Loops, exceptions and resource cleanup | `interpreter/executor/StatementExecutor`, `Loops`, `IntegralLoop`, `TryBlocks` | `EngineContractTest`, `IntegralLoopTest` |
 | Script calls, host overloads and callbacks | `interpreter/MethodCalls`, `runtime/nativesupport/ReflectionMatcher`, `LambdaSupport` | `DispatchContractTest`, `HostDispatchTest` |
+
+## Measure loop and call performance
+
+Run the same [benchmark](../scripts/LoopBenchmark.java) with Javanter and with `javac`-compiled code. The default range is 0 through one billion inclusive. Both runs should print `500000000500000000`. The timer covers the loop only. Run each command several times and compare medians.
+
+```sh
+./gradlew jar
+java -Xmx256m -jar build/libs/*.jar scripts/LoopBenchmark.java
+javac -d build scripts/LoopBenchmark.java
+java -Xmx256m -cp build LoopBenchmark
+```
+
+The [access benchmark](../scripts/AccessBenchmark.java) times script calls, field updates, indexed array access, array iteration and host calls separately. Each loop runs one million iterations by default. The method sum should be `500000500000` and all other sums `499999500000`.
+
+```sh
+java -Xmx256m -jar build/libs/*.jar scripts/AccessBenchmark.java
+```
+
+After warmup, `Loops` tries to bind the condition, body and updates to the current invocation's locals. `IntegralLoop` runs supported integer operations on primitives and writes back locals on exit, including exceptional exit. It reads and writes `int[]` and `long[]` elements directly and can bind standalone integer updates on stable instance receivers. Array and field writes take effect immediately. Large integer arrays can also use this path for enhanced `for` loops. Calls, captured locals and unsupported control flow keep using the regular interpreter.
 
 ## Trace an assignment
 
@@ -44,7 +63,7 @@ To check the evaluation order of `flags[i++] &= check()`, set breakpoints along 
 - **Syntax.** Choose the parser entry point first. `Parser.parseSource` distinguishes compilation units from statement snippets. `parseExpression` accepts a single expression. For an executable AST node, add a method to `ASTVisitor`, implement it in the expression, statement or declaration visitor, and check how `StaticAnalyzer` traverses the node.
 - **Session behavior.** Bindings, loaded types and static fields belong to the session. Locals belong to one run. `Prepared` can run in different sessions. `Input.constant` prevents reassignment. `Input.typed` converts or checks values on initialization and every write. `Execution.variables()` is a read-only shallow snapshot that shares mutable objects.
 - **Scopes.** Use `ExecutionContext.inScope` to restore the caller's environment. Test subsequent execution after normal completion, early returns and exceptions. Runtime code calls the engine through `ExecutionContext` to keep the runtime independent of parser and interpreter implementations.
-- **Diagnostics.** Verify that `Source` preserves the file name, line and column. Execution entry points throw `SyntaxException` for syntax errors. `JavaSession.lint` returns the same diagnostic in `Analysis.errors()`.
+- **Diagnostics.** Verify that `Source` preserves the file name, line and column. Keep `Diagnostic.Code` identifiers stable. Execution exposes lexical and syntax failures through `SyntaxException.diagnostic()` and preflight failures through `AnalysisException.analysis()`. Check that `JavaSession.lint` reports the same diagnostics without running callbacks or publishing types. Test both file orders and use an observable side effect to verify that preflight runs before linking or evaluating code.
 
 [`ArchitectureGuardTest`](../src/test/java/cn/langlang/javanter/ArchitectureGuardTest.java) checks package dependencies, visitor coverage, static execution state and public API boundaries.
 

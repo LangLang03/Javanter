@@ -6,347 +6,330 @@ import cn.langlang.javanter.ast.expression.*;
 import cn.langlang.javanter.ast.misc.*;
 import cn.langlang.javanter.ast.statement.*;
 import cn.langlang.javanter.ast.type.Type;
-import cn.langlang.javanter.ast.misc.Modifier;
-import cn.langlang.javanter.runtime.ClassLoading;
+import cn.langlang.javanter.ast.type.TypeParameter;
+import cn.langlang.javanter.interpreter.Interpreter;
+import cn.langlang.javanter.lexer.TokenType;
 import cn.langlang.javanter.parser.ParsedSource;
 import java.util.*;
+import static cn.langlang.javanter.analyzer.Diagnostic.Code.*;
 
-/** One visitor per source. Neither imports nor symbol tables survive an analysis. */
+/** One visitor per source, with a shared index built before visiting any bodies. */
 public final class StaticAnalyzer extends AnalyzerState {
-    private StaticAnalyzer(String fileName) {
-        currentFileName = fileName;
+    public record File(String name, ParsedSource source) {}
+
+    private record Scope(Map<String, Type> variables, Map<String, TypeInfo> types) {}
+    private TypeInfo switchEnum;
+    private Expression constructorStart;
+
+    private StaticAnalyzer(File file, Map<String, TypeInfo> classes, Interpreter engine) {
+        super(file.name(), file.source().unit(), classes, engine);
     }
 
     public static Analysis analyze(ParsedSource source, String fileName) {
-        StaticAnalyzer visitor = new StaticAnalyzer(fileName);
-        visitor.firstPass(source.unit());
-        source.unit().accept(visitor);
-        if (source instanceof ParsedSource.Snippet snippet) {
-            visitor.inStaticContext = true;
-            for (Statement statement : snippet.statements()) statement.accept(visitor);
-        }
-        return new Analysis(visitor.errors, visitor.warnings);
+        return analyze(List.of(new File(fileName, source)), new Interpreter(), Set.of("args"));
     }
 
-    @Override
-    public Void visitCompilationUnit(CompilationUnit node) {
-        for (ImportDeclaration imp : node.getImports()) {
-            imp.accept(this);
-        }
-
-        for (TypeDeclaration type : node.getTypeDeclarations()) {
-            type.accept(this);
-        }
-
-        return null;
+    public static Analysis analyze(List<File> files, Interpreter engine, Set<String> inputs) {
+        return Analysis.combine(analyzeFiles(files, engine, inputs));
     }
 
-    @Override
-    public Void visitImportDeclaration(ImportDeclaration node) {
-        String importName = node.getName();
-        if (node.isStatic()) {
-            if (node.isAsterisk()) {
-                staticWildcardImport = true;
-            } else {
-                int lastDot = importName.lastIndexOf('.');
-                if (lastDot > 0) {
-                    staticImportedNames.add(importName.substring(lastDot + 1));
-                }
+    /** One report per input position, even when several inputs have the same display name. */
+    public static List<Analysis> analyzeFiles(List<File> files, Interpreter engine, Set<String> inputs) {
+        Map<String, TypeInfo> classes = new LinkedHashMap<>();
+        var visitors = files.stream().map(file -> new StaticAnalyzer(file, classes, engine)).toList();
+        for (var visitor : visitors) visitor.declarations.values().forEach(visitor::linkParents);
+        var reports = new ArrayList<Analysis>();
+        var position = Comparator.comparingInt(Diagnostic::line).thenComparingInt(Diagnostic::column);
+        for (int i = 0; i < files.size(); i++) {
+            var visitor = visitors.get(i);
+            var source = files.get(i).source();
+            source.unit().getImports().forEach(imp -> imp.accept(visitor));
+            source.unit().getTypeDeclarations().forEach(visitor::visitType);
+            if (source instanceof ParsedSource.Snippet snippet) {
+                inputs.forEach(input -> visitor.definedVariables.put(input, null));
+                visitor.inStaticContext = true;
+                snippet.statements().forEach(statement -> statement.accept(visitor));
             }
-            return null;
+            visitor.errors.sort(position);
+            visitor.warnings.sort(position);
+            reports.add(new Analysis(visitor.errors, visitor.warnings));
         }
-        if (!node.isAsterisk()) {
-            int lastDot = importName.lastIndexOf('.');
-            if (lastDot > 0) {
-                String simpleName = importName.substring(lastDot + 1);
-                importedClasses.add(simpleName);
-            }
-        }
-        return null;
+        return reports;
+    }
+
+    private void visitType(TypeDeclaration type) {
+        var previous = currentClass;
+        var previousParameters = new HashSet<>(typeParameters);
+        var previousMethod = currentMethod;
+        currentClass = declarations.get(type);
+        currentMethod = null;
+        type.getTypeParameters().forEach(p -> typeParameters.add(p.getName()));
+        type.accept(this);
+        SourceTypes.nested(type).forEach(this::visitType);
+        typeParameters.clear();
+        typeParameters.addAll(previousParameters);
+        currentMethod = previousMethod;
+        currentClass = previous;
     }
 
     @Override
     public Void visitClassDeclaration(ClassDeclaration node) {
-        ScriptClassInfo previousClass = currentClass;
-        currentClass = classes.get(node.getName());
-
-        for (FieldDeclaration field : node.getFields()) {
-            field.accept(this);
+        int modifiers = node.getModifiers();
+        if ((modifiers & Modifier.SEALED) != 0 && node.getPermittedSubtypes().isEmpty()) {
+            warn(node, MISSING_PERMITS, "Sealed class should have a permits clause");
         }
-
-        for (MethodDeclaration method : node.getMethods()) {
-            method.accept(this);
+        if ((modifiers & Modifier.NON_SEALED) != 0 && (modifiers & Modifier.FINAL) != 0) {
+            warn(node, INVALID_MODIFIERS, "Class cannot be both non-sealed and final");
         }
-
-        for (ConstructorDeclaration constructor : node.getConstructors()) {
-            constructor.accept(this);
-        }
-
-        for (InitializerBlock init : node.getInitializers()) {
-            init.accept(this);
-        }
-
-        currentClass = previousClass;
+        node.getFields().forEach(field -> field.accept(this));
+        node.getMethods().forEach(method -> method.accept(this));
+        node.getConstructors().forEach(ctor -> ctor.accept(this));
+        node.getInitializers().forEach(init -> init.accept(this));
         return null;
     }
 
     @Override
     public Void visitInterfaceDeclaration(InterfaceDeclaration node) {
-        ScriptClassInfo previousClass = currentClass;
-        currentClass = classes.get(node.getName());
-
-        for (MethodDeclaration method : node.getMethods()) {
-            method.accept(this);
-        }
-
-        currentClass = previousClass;
+        node.getConstants().forEach(field -> field.accept(this));
+        node.getMethods().forEach(method -> method.accept(this));
         return null;
     }
 
     @Override
     public Void visitEnumDeclaration(EnumDeclaration node) {
-        ScriptClassInfo previousClass = currentClass;
-        currentClass = classes.get(node.getName());
-
         for (EnumConstant constant : node.getConstants()) {
-            definedVariables.add(constant.getName());
-            if (constant.getAnonymousClass() != null) {
-                for (MethodDeclaration method : constant.getAnonymousClass().getMethods()) {
-                    method.accept(this);
-                }
+            constant.getArguments().forEach(arg -> arg.accept(this));
+            var body = constant.getAnonymousClass();
+            if (body != null) {
+                body.getFields().forEach(field -> field.accept(this));
+                body.getMethods().forEach(method -> method.accept(this));
             }
         }
-
-        for (FieldDeclaration field : node.getFields()) {
-            field.accept(this);
-        }
-
-        for (MethodDeclaration method : node.getMethods()) {
-            method.accept(this);
-        }
-
-        for (ConstructorDeclaration constructor : node.getConstructors()) {
-            constructor.accept(this);
-        }
-
-        currentClass = previousClass;
+        node.getFields().forEach(field -> field.accept(this));
+        node.getMethods().forEach(method -> method.accept(this));
+        node.getConstructors().forEach(ctor -> ctor.accept(this));
+        node.getInitializers().forEach(init -> init.accept(this));
         return null;
     }
 
     @Override
     public Void visitRecordDeclaration(RecordDeclaration node) {
-        ScriptClassInfo previousClass = currentClass;
-        currentClass = classes.get(node.getName());
-
-        for (RecordDeclaration.RecordComponent component : node.getComponents()) {
-            definedVariables.add(component.getName());
-        }
-
-        for (MethodDeclaration method : node.getMethods()) {
-            method.accept(this);
-        }
-
-        for (TypeDeclaration nested : node.getNestedTypes()) {
-            nested.accept(this);
-        }
-
-        currentClass = previousClass;
+        node.getComponents().forEach(component -> checkType(component.getType()));
+        node.getStaticFields().forEach(field -> field.accept(this));
+        node.getMethods().forEach(method -> method.accept(this));
+        node.getConstructors().forEach(ctor -> ctor.accept(this));
+        node.getInitializers().forEach(init -> init.accept(this));
         return null;
     }
 
     @Override
-    public Void visitEnumConstant(EnumConstant node) {
+    public Void visitFieldDeclaration(FieldDeclaration node) {
+        boolean previous = inStaticContext;
+        inStaticContext = (node.getModifiers() & Modifier.STATIC) != 0
+                || currentClass.declaration instanceof InterfaceDeclaration;
+        checkType(node.getType());
+        initializer(node.getType(), node.getInitializer());
+        inStaticContext = previous;
         return null;
     }
 
     @Override
     public Void visitMethodDeclaration(MethodDeclaration node) {
-        MethodInfo previousMethod = currentMethod;
-        boolean previousStaticContext = inStaticContext;
-
-        currentMethod = currentClass != null ? currentClass.getMethod(node.getName()) : null;
-        inStaticContext = (node.getModifiers() & Modifier.STATIC) != 0;
-
-        Set<String> previousVars = new HashSet<>(definedVariables);
-
-        for (ParameterDeclaration param : node.getParameters()) {
-            definedVariables.add(param.getName());
+        if (currentClass.declaration instanceof InterfaceDeclaration && (node.getModifiers() & Modifier.PRIVATE) != 0
+                && (node.getModifiers() & Modifier.STATIC) == 0 && node.getBody() == null) {
+            warn(node, MISSING_BODY, "Private interface method should have a body");
         }
-
-        if (node.getBody() != null) {
-            node.getBody().accept(this);
-        }
-
-        definedVariables.clear();
-        definedVariables.addAll(previousVars);
-
-        currentMethod = previousMethod;
-        inStaticContext = previousStaticContext;
-
+        method(node.getName(), (node.getModifiers() & Modifier.STATIC) != 0, node.getTypeParameters(),
+                node.getReturnType(), node.getParameters(), node.getBody());
         return null;
     }
 
     @Override
     public Void visitConstructorDeclaration(ConstructorDeclaration node) {
-        MethodInfo previousMethod = currentMethod;
-        boolean previousStaticContext = inStaticContext;
-
-        currentMethod = currentClass != null ? currentClass.getMethod(node.getName()) : null;
-        inStaticContext = false;
-
-        Set<String> previousVars = new HashSet<>(definedVariables);
-
-        for (ParameterDeclaration param : node.getParameters()) {
-            definedVariables.add(param.getName());
-        }
-
-        if (node.getBody() != null) {
-            node.getBody().accept(this);
-        }
-
-        definedVariables.clear();
-        definedVariables.addAll(previousVars);
-
-        currentMethod = previousMethod;
-        inStaticContext = previousStaticContext;
-
+        var previousStart = constructorStart;
+        var body = node.getBody();
+        constructorStart = body != null && !body.getStatements().isEmpty()
+                && body.getStatements().get(0) instanceof ExpressionStatement first ? first.getExpression() : null;
+        method(node.getName(), false, node.getTypeParameters(), null, node.getParameters(), body);
+        constructorStart = previousStart;
         return null;
+    }
+
+    private void method(String name, boolean isStatic, List<TypeParameter> generics, Type result,
+                        List<ParameterDeclaration> parameters, BlockStatement body) {
+        var previousMethod = currentMethod;
+        boolean previousStatic = inStaticContext;
+        var previousVars = scope();
+        var previousTypes = new HashSet<>(typeParameters);
+        currentMethod = name;
+        inStaticContext = isStatic;
+        generics.forEach(p -> typeParameters.add(p.getName()));
+        checkType(result);
+        for (var param : parameters) {
+            checkType(param.getType());
+            definedVariables.put(param.getName(), param.getType());
+        }
+        if (body != null) body.accept(this);
+        restoreScope(previousVars);
+        typeParameters.clear();
+        typeParameters.addAll(previousTypes);
+        currentMethod = previousMethod;
+        inStaticContext = previousStatic;
     }
 
     @Override
     public Void visitInitializerBlock(InitializerBlock node) {
-        boolean previousStaticContext = inStaticContext;
+        boolean previous = inStaticContext;
         inStaticContext = node.isStatic();
-
-        if (node.getBody() != null) {
-            node.getBody().accept(this);
-        }
-
-        inStaticContext = previousStaticContext;
+        if (node.getBody() != null) node.getBody().accept(this);
+        inStaticContext = previous;
         return null;
+    }
+
+    private void initializer(Type type, Expression value) {
+        if (value == null) return;
+        value.accept(this);
+        if (value instanceof LiteralExpression literal && type != null && !type.isArray() && primitive(type.getName())) {
+            Object raw = literal.getValue();
+            if (raw == null || raw instanceof String || (raw instanceof Boolean) != type.getName().equals("boolean")) {
+                addError(value, INCOMPATIBLE_TYPE, "Cannot initialize '" + type.getName() + "' with "
+                        + (raw == null ? "null" : raw.getClass().getSimpleName()));
+            }
+        }
     }
 
     @Override
     public Void visitLocalVariableDeclaration(LocalVariableDeclaration node) {
-        for (LocalVariableDeclaration.VariableDeclarator declarator : node.getDeclarators()) {
-            definedVariables.add(declarator.getName());
-            if (declarator.getInitializer() != null) {
-                declarator.getInitializer().accept(this);
+        Type type = node.getType();
+        checkType(type);
+        for (var declarator : node.getDeclarators()) {
+            if (type != null && "var".equals(type.getName()) && declarator.getInitializer() == null) {
+                addError(node, MISSING_INITIALIZER, "Variable declared with 'var' must have an initializer");
             }
+            initializer(type, declarator.getInitializer());
+            Type declared = type;
+            if (type != null && "var".equals(type.getName())
+                    && declarator.getInitializer() instanceof NewObjectExpression created
+                    && created.getAnonymousClassBody() == null) declared = created.getType();
+            definedVariables.put(declarator.getName(), declared);
         }
+        return null;
+    }
 
-        if (node.getType() != null && "var".equals(node.getType().getName())) {
-            for (LocalVariableDeclaration.VariableDeclarator declarator : node.getDeclarators()) {
-                if (declarator.getInitializer() == null) {
-                    addError(node, "Variable declared with 'var' must have an initializer");
-                }
-            }
-        }
+    @Override
+    public Void visitLocalClassDeclarationStatement(LocalClassDeclarationStatement node) {
+        var type = node.getTypeDeclaration();
+        registerLocal(type, type.getName(), currentClass);
+        visitType(type);
+        return null;
+    }
+
+    private void registerLocal(TypeDeclaration type, String key, TypeInfo enclosing) {
+        var info = new TypeInfo(key, type, enclosing);
+        declarations.put(type, info);
+        localTypes.put(key, info);
+        linkParents(info);
+        for (var nested : SourceTypes.nested(type)) registerLocal(nested, key + "." + nested.getName(), info);
+    }
+
+    @Override
+    public Void visitLabelStatement(LabelStatement node) {
+        node.getStatement().accept(this);
         return null;
     }
 
     @Override
     public Void visitBlockStatement(BlockStatement node) {
-        for (ASTNode stmt : node.getStatements()) {
-            stmt.accept(this);
-        }
+        var previous = scope();
+        for (ASTNode stmt : node.getStatements()) stmt.accept(this);
+        restoreScope(previous);
         return null;
     }
 
     @Override
     public Void visitIdentifierExpression(IdentifierExpression node) {
         String name = node.getName();
-
-        if (inStaticContext && currentClass != null) {
-            FieldInfo field = currentClass.getField(name);
-            if (field != null && !field.isStatic()) {
-                addError(node, "Cannot access non-static field '" + name + "' from static context");
+        if (variable(name)) return null;
+        Boolean isStatic = field(name);
+        if (isStatic != null) {
+            if (inStaticContext && !isStatic) {
+                addError(node, STATIC_CONTEXT, "Cannot access non-static field '" + name + "' from static context");
             }
+        } else if (!name.equals("PI") && !name.equals("E") && !knownType(name, node)) {
+            addError(node, UNKNOWN_SYMBOL, "Cannot resolve symbol '" + name + "'");
         }
-
-        if (!isDefined(name)) {
-            addError(node, "Cannot resolve symbol '" + name + "'");
-        }
-
         return null;
     }
 
     @Override
     public Void visitThisExpression(ThisExpression node) {
-        if (inStaticContext) {
-            addError(node, "Cannot use 'this' in static context");
-        }
+        if (inStaticContext) addError(node, STATIC_CONTEXT, "Cannot use 'this' in static context");
         return null;
     }
 
     @Override
     public Void visitSuperExpression(SuperExpression node) {
-        if (inStaticContext) {
-            addError(node, "Cannot use 'super' in static context");
-        }
+        if (inStaticContext) addError(node, STATIC_CONTEXT, "Cannot use 'super' in static context");
         return null;
+    }
+
+    private String typeName(Expression target) {
+        String name = dottedName(target);
+        if (name == null) return null;
+        int dot = name.indexOf('.');
+        String root = dot < 0 ? name : name.substring(0, dot);
+        return definedVariables.containsKey(root) || field(root) != null ? null : name;
+    }
+
+    private TypeInfo instanceType(Expression target) {
+        while (target instanceof ParenthesizedExpression parens) target = parens.getExpression();
+        if (target instanceof ThisExpression self && self.getClassName() == null) return currentClass;
+        Type type = null;
+        if (target instanceof IdentifierExpression id) type = definedVariables.get(id.getName());
+        if (target instanceof NewObjectExpression created && created.getAnonymousClassBody() == null) {
+            type = created.getType();
+        }
+        if (type == null || type.isArray() || typeParameters.contains(type.getName())) return null;
+        return scriptType(type.getName());
     }
 
     @Override
     public Void visitFieldAccessExpression(FieldAccessExpression node) {
-        // `java.util.Arrays.asList(...)`: the left-most identifier is a package name,
-        // not a variable; resolve the whole dotted chain like the runtime does.
-        String dotted = dottedName(node);
-        if (dotted != null && ClassLoading.loadClassOrNull(dotted) != null) {
-            return null;
-        }
+        String dotted = typeName(node);
+        if (dotted != null && knownType(dotted, node)) return null;
         node.getTarget().accept(this);
-
-        if (node.getTarget() instanceof IdentifierExpression) {
-            String targetName = ((IdentifierExpression) node.getTarget()).getName();
-
-            if (classes.containsKey(targetName)) {
-                ScriptClassInfo targetClass = classes.get(targetName);
-                FieldInfo field = targetClass.getField(node.getFieldName());
-
-                if (field != null && !field.isStatic()) {
-                    addError(node, "Cannot access non-static field '" + node.getFieldName() +
-                        "' from class '" + targetName + "'");
-                }
+        String target = typeName(node.getTarget());
+        var owner = target == null ? instanceType(node.getTarget()) : scriptType(target);
+        if (owner == null && target != null && hostType(target) != null) {
+            checkHostField(node, hostType(target));
+        } else if (owner != null) {
+            String name = node.getFieldName();
+            Boolean isStatic = owner.field(name);
+            if (isStatic == null) {
+                addError(node, UNKNOWN_FIELD, "Cannot resolve field '" + name + "' in '" + owner.name + "'");
+            } else if (target != null && !isStatic) {
+                addError(node, STATIC_CONTEXT, "Cannot access non-static field '" + name + "' from class '" + target + "'");
             }
         }
-
         return null;
     }
 
     @Override
     public Void visitMethodInvocationExpression(MethodInvocationExpression node) {
-        if (node.getTarget() != null) {
-            node.getTarget().accept(this);
-
-            if (node.getTarget() instanceof IdentifierExpression) {
-                String targetName = ((IdentifierExpression) node.getTarget()).getName();
-
-                if (classes.containsKey(targetName)) {
-                    ScriptClassInfo targetClass = classes.get(targetName);
-                    MethodInfo method = targetClass.getMethod(node.getMethodName());
-
-                    if (method != null && !method.isStatic()) {
-                        addError(node, "Cannot call non-static method '" + node.getMethodName() +
-                            "' from class '" + targetName + "'");
-                    }
-                }
-            }
+        String name = node.getMethodName();
+        if ("this".equals(name) || "super".equals(name)) {
+            if (node != constructorStart) addError(node, CONSTRUCTOR_POSITION,
+                    "Constructor invocation '" + name + "(...)' must be the first statement of a constructor");
+        } else if (node.getTarget() == null) {
+            checkMethod(node, currentClass, false);
         } else {
-            checkUnqualifiedMethodCall(node);
-            if (inStaticContext && currentClass != null) {
-                MethodInfo method = currentClass.getMethod(node.getMethodName());
-                if (method != null && !method.isStatic()) {
-                    addError(node, "Cannot call non-static method '" + node.getMethodName() +
-                        "' from static context");
-                }
-            }
+            node.getTarget().accept(this);
+            String target = typeName(node.getTarget());
+            var owner = target == null ? instanceType(node.getTarget()) : scriptType(target);
+            if (owner != null) checkMethod(node, owner, target != null);
+            else checkHostMethod(node, target == null ? null : hostType(target));
         }
-
-        for (Expression arg : node.getArguments()) {
-            arg.accept(this);
-        }
-
+        node.getArguments().forEach(arg -> arg.accept(this));
         return null;
     }
 
@@ -359,14 +342,28 @@ public final class StaticAnalyzer extends AnalyzerState {
 
     @Override
     public Void visitUnaryExpression(UnaryExpression node) {
+        if (node.getOperator() == TokenType.PLUSPLUS || node.getOperator() == TokenType.MINUSMINUS) {
+            checkTarget(node.getOperand());
+        }
         node.getOperand().accept(this);
         return null;
     }
 
+    private void checkTarget(Expression target) {
+        while (target instanceof ParenthesizedExpression parens) target = parens.getExpression();
+        if (!(target instanceof IdentifierExpression || target instanceof FieldAccessExpression
+                || target instanceof ArrayAccessExpression)) {
+            addError(target, INVALID_TARGET, "Invalid assignment target");
+        }
+    }
+
     @Override
     public Void visitAssignmentExpression(AssignmentExpression node) {
+        checkTarget(node.getTarget());
         node.getTarget().accept(this);
-        node.getValue().accept(this);
+        Type type = node.getOperator() == TokenType.ASSIGN && node.getTarget() instanceof IdentifierExpression id
+                ? definedVariables.get(id.getName()) : null;
+        initializer(type, node.getValue());
         return null;
     }
 
@@ -380,29 +377,26 @@ public final class StaticAnalyzer extends AnalyzerState {
 
     @Override
     public Void visitNewObjectExpression(NewObjectExpression node) {
-        checkTypeResolvable(node.getType(), node);
-        for (Expression arg : node.getArguments()) {
-            arg.accept(this);
+        if (!catchesLookupFailure) checkType(node.getType());
+        node.getArguments().forEach(arg -> arg.accept(this));
+        var body = node.getAnonymousClassBody();
+        if (body != null) {
+            var previous = currentClass;
+            var info = new TypeInfo(node.getType().getName() + "$anonymous", null, previous);
+            info.members(body.stream().filter(FieldDeclaration.class::isInstance).map(FieldDeclaration.class::cast).toList(),
+                    body.stream().filter(MethodDeclaration.class::isInstance).map(MethodDeclaration.class::cast).toList());
+            var parent = scriptType(node.getType().getName());
+            if (parent != null) info.parents.add(parent);
+            currentClass = info;
+            body.forEach(member -> member.accept(this));
+            currentClass = previous;
         }
         return null;
     }
 
     @Override
-    public Void visitClassLiteralExpression(
-            cn.langlang.javanter.ast.expression.ClassLiteralExpression node) {
-        Type type = node.getType();
-        if (type != null && type.getArrayDimensions() > 0) {
-            if (!isPrimitiveTypeName(type.getName()) && !isTypeResolvable(type.getName())) {
-                addError(node, "Cannot resolve type '" + type.getName() + "[]'");
-            }
-            return null;
-        }
-        if (type == null || isPrimitiveTypeName(type.getName())) {
-            return null;
-        }
-        if (!isTypeResolvable(type.getName())) {
-            addError(node, "Cannot resolve type '" + type.getName() + "'");
-        }
+    public Void visitClassLiteralExpression(ClassLiteralExpression node) {
+        checkType(node.getType());
         return null;
     }
 
@@ -410,27 +404,22 @@ public final class StaticAnalyzer extends AnalyzerState {
     public Void visitInstanceOfExpression(InstanceOfExpression node) {
         node.getExpression().accept(this);
         Type type = node.getType();
-        if (type != null) {
-            if (type.getArrayDimensions() > 0) {
-                if (!isPrimitiveTypeName(type.getName()) && !isTypeResolvable(type.getName())) {
-                    addError(node, "Cannot resolve type '" + type.getName() + "[]'");
-                }
-            } else if (isPrimitiveTypeName(type.getName())) {
-                addError(node, "'instanceof' is not allowed with a primitive type");
-            } else if (!isTypeResolvable(type.getName())) {
-                addError(node, "Cannot resolve type '" + type.getName() + "'");
-            }
+        if (type != null && !type.isArray() && primitive(type.getName())) {
+            addError(node, INCOMPATIBLE_TYPE, "'instanceof' is not allowed with a primitive type");
+        } else {
+            checkType(type);
         }
         if (node.getPatternVariable() != null) {
-            definedVariables.add(node.getPatternVariable());
+            definedVariables.put(node.getPatternVariable(), type);
         }
         return null;
     }
 
     @Override
     public Void visitNewArrayExpression(NewArrayExpression node) {
+        checkType(node.getElementType());
         for (Expression dim : node.getDimensions()) {
-            dim.accept(this);
+            if (dim != null) dim.accept(this);
         }
         if (node.getInitializer() != null) {
             node.getInitializer().accept(this);
@@ -453,24 +442,24 @@ public final class StaticAnalyzer extends AnalyzerState {
 
     @Override
     public Void visitLambdaExpression(LambdaExpression node) {
-        Set<String> previousVars = new HashSet<>(definedVariables);
+        var previousVars = scope();
 
         for (LambdaExpression.LambdaParameter param : node.getParameters()) {
-            definedVariables.add(param.getName());
+            definedVariables.put(param.getName(), param.getType());
         }
 
         if (node.getBody() != null) {
             node.getBody().accept(this);
         }
 
-        definedVariables.clear();
-        definedVariables.addAll(previousVars);
+        restoreScope(previousVars);
 
         return null;
     }
 
     @Override
     public Void visitMethodReferenceExpression(MethodReferenceExpression node) {
+        if (node.getTarget() != null) node.getTarget().accept(this);
         return null;
     }
 
@@ -482,18 +471,23 @@ public final class StaticAnalyzer extends AnalyzerState {
 
     @Override
     public Void visitIfStatement(IfStatement node) {
+        var before = scope();
         node.getCondition().accept(this);
         node.getThenStatement().accept(this);
+        restoreScope(before);
         if (node.getElseStatement() != null) {
             node.getElseStatement().accept(this);
+            restoreScope(before);
         }
         return null;
     }
 
     @Override
     public Void visitWhileStatement(WhileStatement node) {
+        var before = scope();
         node.getCondition().accept(this);
         node.getBody().accept(this);
+        restoreScope(before);
         return null;
     }
 
@@ -506,7 +500,7 @@ public final class StaticAnalyzer extends AnalyzerState {
 
     @Override
     public Void visitForStatement(ForStatement node) {
-        Set<String> previousVars = new HashSet<>(definedVariables);
+        var previousVars = scope();
 
         for (Statement init : node.getInits()) {
             init.accept(this);
@@ -519,26 +513,25 @@ public final class StaticAnalyzer extends AnalyzerState {
         }
         node.getBody().accept(this);
 
-        definedVariables.clear();
-        definedVariables.addAll(previousVars);
+        restoreScope(previousVars);
 
         return null;
     }
 
     @Override
     public Void visitForEachStatement(ForEachStatement node) {
-        Set<String> previousVars = new HashSet<>(definedVariables);
+        var previousVars = scope();
 
+        node.getIterable().accept(this);
         if (node.getVariable() != null) {
+            checkType(node.getVariable().getType());
             for (LocalVariableDeclaration.VariableDeclarator declarator : node.getVariable().getDeclarators()) {
-                definedVariables.add(declarator.getName());
+                definedVariables.put(declarator.getName(), node.getVariable().getType());
             }
         }
-        node.getIterable().accept(this);
         node.getBody().accept(this);
 
-        definedVariables.clear();
-        definedVariables.addAll(previousVars);
+        restoreScope(previousVars);
 
         return null;
     }
@@ -546,7 +539,9 @@ public final class StaticAnalyzer extends AnalyzerState {
     @Override
     public Void visitSwitchStatement(SwitchStatement node) {
         node.getExpression().accept(this);
-        Set<String> scope = new HashSet<>(definedVariables);
+        var previousEnum = switchEnum;
+        switchEnum = enumSelector(node.getExpression());
+        var scope = scope();
         // Arrow cases have their own scope; colon cases may fall through and therefore
         // share variables with the following case groups (Java scoping).
         boolean arrowForm = false;
@@ -569,35 +564,50 @@ public final class StaticAnalyzer extends AnalyzerState {
                 }
             }
         } finally {
+            switchEnum = previousEnum;
             restoreScope(scope);
         }
         return null;
     }
 
-    private void restoreScope(Set<String> snapshot) {
+    private Scope scope() {
+        return new Scope(new HashMap<>(definedVariables), new HashMap<>(localTypes));
+    }
+
+    private void restoreScope(Scope snapshot) {
         definedVariables.clear();
-        definedVariables.addAll(snapshot);
+        definedVariables.putAll(snapshot.variables);
+        localTypes.clear();
+        localTypes.putAll(snapshot.types);
+    }
+
+    private TypeInfo enumSelector(Expression selector) {
+        if (selector instanceof IdentifierExpression id) {
+            Type type = definedVariables.get(id.getName());
+            if (type != null) return scriptType(type.getName());
+        } else if (selector instanceof FieldAccessExpression access) {
+            String owner = dottedName(access.getTarget());
+            if (owner != null) return scriptType(owner);
+        }
+        return null;
     }
 
     @Override
     public Void visitSwitchExpression(SwitchExpression node) {
         node.getSelector().accept(this);
-        Set<String> scope = new HashSet<>(definedVariables);
+        var previousEnum = switchEnum;
+        switchEnum = enumSelector(node.getSelector());
+        var scope = scope();
         try {
             for (SwitchExpression.SwitchCase switchCase : node.getCases()) {
                 for (CaseLabel label : switchCase.getLabels()) {
                     label.accept(this);
                 }
-                if (switchCase.isArrow() && switchCase.getBody() instanceof Expression) {
-                    ((Expression) switchCase.getBody()).accept(this);
-                } else if (switchCase.getBody() instanceof BlockStatement) {
-                    ((BlockStatement) switchCase.getBody()).accept(this);
-                } else if (switchCase.getBody() instanceof Statement) {
-                    ((Statement) switchCase.getBody()).accept(this);
-                }
+                if (switchCase.getBody() != null) switchCase.getBody().accept(this);
                 restoreScope(scope);
             }
         } finally {
+            switchEnum = previousEnum;
             restoreScope(scope);
         }
         return null;
@@ -611,13 +621,9 @@ public final class StaticAnalyzer extends AnalyzerState {
         return null;
     }
 
-    private String dottedName(cn.langlang.javanter.ast.expression.Expression expression) {
-        if (expression instanceof cn.langlang.javanter.ast.expression.IdentifierExpression) {
-            return ((cn.langlang.javanter.ast.expression.IdentifierExpression) expression).getName();
-        }
-        if (expression instanceof cn.langlang.javanter.ast.expression.FieldAccessExpression) {
-            cn.langlang.javanter.ast.expression.FieldAccessExpression access =
-                    (cn.langlang.javanter.ast.expression.FieldAccessExpression) expression;
+    private String dottedName(Expression expression) {
+        if (expression instanceof IdentifierExpression id) return id.getName();
+        if (expression instanceof FieldAccessExpression access) {
             String base = dottedName(access.getTarget());
             return base == null ? null : base + "." + access.getFieldName();
         }
@@ -627,10 +633,14 @@ public final class StaticAnalyzer extends AnalyzerState {
     @Override
     public Void visitCaseLabel(CaseLabel node) {
         for (Expression value : node.getValues()) {
+            if (value instanceof IdentifierExpression id) {
+                if (switchEnum != null && switchEnum.isEnumConstant(id.getName())) continue;
+                if (switchEnum == null && classes.values().stream().anyMatch(type -> type.isEnumConstant(id.getName()))) continue;
+            }
             value.accept(this);
         }
         // Java 21 patterns: their variables are visible in the guard and body.
-        for (cn.langlang.javanter.ast.misc.Pattern pattern : node.getPatterns()) {
+        for (Pattern pattern : node.getPatterns()) {
             definePatternVariables(pattern);
         }
         if (node.getGuard() != null) {
@@ -639,13 +649,13 @@ public final class StaticAnalyzer extends AnalyzerState {
         return null;
     }
 
-    private void definePatternVariables(cn.langlang.javanter.ast.misc.Pattern pattern) {
+    private void definePatternVariables(Pattern pattern) {
         if (pattern.isRecordPattern()) {
-            for (cn.langlang.javanter.ast.misc.Pattern component : pattern.getComponents()) {
+            for (Pattern component : pattern.getComponents()) {
                 definePatternVariables(component);
             }
         } else if (pattern.getVariableName() != null) {
-            definedVariables.add(pattern.getVariableName());
+            definedVariables.put(pattern.getVariableName(), pattern.getType());
         }
     }
 
@@ -665,7 +675,20 @@ public final class StaticAnalyzer extends AnalyzerState {
 
     @Override
     public Void visitTryStatement(TryStatement node) {
+        var previous = scope();
+        for (var resource : node.getResources()) {
+            checkType(resource.getType());
+            resource.getExpression().accept(this);
+            if (resource.getName() != null) definedVariables.put(resource.getName(), resource.getType());
+        }
+        // Scripts can intentionally probe construction and overload resolution in a try block.
+        boolean previousCatch = catchesLookupFailure;
+        catchesLookupFailure |= node.getCatchClauses().stream().flatMap(clause -> clause.getExceptionTypes().stream())
+                .map(type -> hostType(type.getName()))
+                .anyMatch(type -> type != null && type.isAssignableFrom(RuntimeException.class));
         node.getTryBlock().accept(this);
+        catchesLookupFailure = previousCatch;
+        restoreScope(previous);
         for (CatchClause clause : node.getCatchClauses()) {
             clause.accept(this);
         }
@@ -677,11 +700,10 @@ public final class StaticAnalyzer extends AnalyzerState {
 
     @Override
     public Void visitCatchClause(CatchClause node) {
-        Set<String> previousVars = new HashSet<>(definedVariables);
-        definedVariables.add(node.getExceptionName());
+        var previousVars = scope();
+        definedVariables.put(node.getExceptionName(), null);
         node.getBody().accept(this);
-        definedVariables.clear();
-        definedVariables.addAll(previousVars);
+        restoreScope(previousVars);
         return null;
     }
 

@@ -20,13 +20,24 @@ record InvocationEvaluator(Interpreter engine) {
         Object receiver = target == null ? null : engine.evaluateExpression(target);
         var args = arguments(node.getArguments());
         String name = node.getMethodName();
+        var binding = engine.binding(node);
+        if (binding!=null) {
+            var scope = engine.getCurrentEnv();
+            Object value = target==null ? scope.getThisObject() : receiver;
+            ScriptClass type = value instanceof RuntimeObject instance ? instance.getScriptClass()
+                    : value instanceof ScriptClass cls ? cls : target==null ? scope.getCurrentClass() : null;
+            if (type!=null) {
+                var method = binding.resolve(type);
+                if (method!=null && (method.isStatic() || value instanceof RuntimeObject)) return invoke(value,type,method,args);
+            }
+        }
         if (target == null) return implicit(name, args);
         if (receiver == null) throw new NullPointerException("Cannot call " + name + " on null");
         return dispatch(receiver, name, args);
     }
 
     List<Object> arguments(List<Expression> expressions) {
-        if (expressions.isEmpty()) return List.of();
+        if (expressions.isEmpty()) return Collections.emptyList();
         if (expressions.size() == 1) return Collections.singletonList(engine.evaluateExpression(expressions.get(0)));
         var args = new ArrayList<>(expressions.size());
         for (var expression : expressions) args.add(engine.evaluateExpression(expression));

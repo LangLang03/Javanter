@@ -185,7 +185,7 @@ public class DeclarationParser {
     public MethodDeclaration parseMethodDeclaration(Type returnType, String name,
                                                      int modifiers, List<Annotation> annotations,
                                                      List<TypeParameter> typeParameters) {
-        Token token = reader.previous();
+        Token token = reader.getTokens().get(reader.getCurrentPosition()-2);
         
         List<ParameterDeclaration> parameters = parseParameters();
         boolean isVarArgs = !parameters.isEmpty() && parameters.get(parameters.size() - 1).isVarArgs();
@@ -217,7 +217,7 @@ public class DeclarationParser {
             typeParameters = typeParser.parseTypeParameters();
         }
         
-        reader.consume(TokenType.IDENTIFIER, "Expected constructor name");
+        token = reader.consume(TokenType.IDENTIFIER, "Expected constructor name");
         reader.consume(TokenType.LPAREN, "Expected '(' after constructor name");
         
         List<ParameterDeclaration> parameters = parseParameters();

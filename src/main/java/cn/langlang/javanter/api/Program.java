@@ -18,8 +18,11 @@ public final class Program {
     }
 
     private static boolean isMain(ScriptMethod method) {
-        if (!method.isStatic() || method.getParameters().size() != 1) return false;
-        var parameter = method.getParameters().get(0);
+        return method.isStatic() && mainParameters(method.getParameters());
+    }
+    static boolean mainParameters(List<cn.langlang.javanter.ast.declaration.ParameterDeclaration> params) {
+        if (params.size()!=1) return false;
+        var parameter = params.get(0);
         var type = parameter.getType();
         return type != null && (type.getName().equals("String") || type.getName().equals("java.lang.String"))
                 && (type.getArrayDimensions() == 1 || parameter.isVarArgs());
@@ -32,6 +35,6 @@ public final class Program {
     public Object run(String... arguments) {
         if (main == null) throw new IllegalStateException("No static main(String[]) entry point");
         engine.initializeClass(main.getDeclaringClass());
-        return engine.invokeMethod(null, main, List.of((Object) arguments.clone()));
+        return engine.invokeMethod(null, main, java.util.Collections.singletonList((Object) arguments.clone()));
     }
 }

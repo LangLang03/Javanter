@@ -33,11 +33,17 @@ public class LocalVariableDeclaration extends Statement {
     }
     
     public static class VariableDeclarator {
+        private final Token token;
         private final String name;
         private final Expression initializer;
         private final int arrayDimensions;
         
         public VariableDeclarator(String name, Expression initializer, int arrayDimensions) {
+            this(null,name,initializer,arrayDimensions);
+        }
+        public Token getToken() { return token; }
+        public VariableDeclarator(Token token, String name, Expression initializer, int arrayDimensions) {
+            this.token = token;
             this.name = name;
             this.initializer = initializer;
             this.arrayDimensions = arrayDimensions;

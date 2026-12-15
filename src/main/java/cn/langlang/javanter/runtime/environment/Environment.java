@@ -138,6 +138,20 @@ public final class Environment {
         return null;
     }
 
+    /** Snapshot visible lexical slots without evaluating dynamic import readers. */
+    public Map<String,Object> debugLocals(Environment boundary) {
+        var values = new LinkedHashMap<String,Object>();
+        for (var scope = this; scope != null && scope.parent != null; scope = scope.parent) {
+            if (scope.single != null && !values.containsKey(scope.single.name)) values.put(scope.single.name, scope.single.storedValue());
+            if (scope.variables != null) scope.variables.forEach((name, slot) -> {
+                if (!values.containsKey(name)) values.put(name, slot.storedValue());
+            });
+            if (scope == boundary || scope.thisObjectSet) break;
+        }
+        if (getThisObject() != null) values.put("this", getThisObject());
+        return values;
+    }
+
     public Map<String, Object> getLocalVariables() {
         var copy = new LinkedHashMap<String, Object>();
         if (single != null) copy.put(single.name, single.get());

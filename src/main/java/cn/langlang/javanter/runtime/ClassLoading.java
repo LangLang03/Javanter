@@ -28,7 +28,18 @@ public final class ClassLoading {
         }
         try {
             return loadClass(name);
-        } catch (ClassNotFoundException | LinkageError e) {
+        } catch (ClassNotFoundException missing) {
+            // Imports use source names (java.util.Map.Entry), loaders use binary names.
+            // Avoid retrying package prefixes for ordinary unresolvable simple names.
+            int dot = name.lastIndexOf('.');
+            while (dot > 0 && Character.isUpperCase(name.charAt(name.lastIndexOf('.',dot-1)+1))) {
+                name = name.substring(0,dot) + '$' + name.substring(dot+1);
+                try { return loadClass(name); }
+                catch (ClassNotFoundException e) { dot = name.lastIndexOf('.'); }
+                catch (LinkageError | SecurityException e) { return null; }
+            }
+            return null;
+        } catch (LinkageError | SecurityException e) {
             return null;
         }
     }

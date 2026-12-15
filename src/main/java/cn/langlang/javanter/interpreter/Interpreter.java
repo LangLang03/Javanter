@@ -3,6 +3,8 @@ package cn.langlang.javanter.interpreter;
 import cn.langlang.javanter.annotation.AbstractAnnotationProcessor;
 import cn.langlang.javanter.ast.declaration.TypeDeclaration;
 import cn.langlang.javanter.ast.expression.Expression;
+import cn.langlang.javanter.ast.expression.MethodInvocationExpression;
+import cn.langlang.javanter.language.CallBinding;
 import cn.langlang.javanter.ast.misc.CompilationUnit;
 import cn.langlang.javanter.ast.statement.Statement;
 import cn.langlang.javanter.ast.type.Type;
@@ -22,6 +24,15 @@ import java.util.function.Supplier;
 
 /** Composition root for one session. Public source parsing and entry selection live outside the VM. */
 public final class Interpreter implements ExecutionEngine {
+    private volatile Map<MethodInvocationExpression,CallBinding> bindings = Collections.emptyMap();
+    public void linkCalls(Map<MethodInvocationExpression,CallBinding> selected) {
+        if (selected.isEmpty()) return;
+        var copy = new IdentityHashMap<>(bindings);
+        copy.putAll(selected);
+        bindings = copy;
+    }
+    public CallBinding binding(MethodInvocationExpression call) { return bindings.get(call); }
+
     private final Environment globals = Environment.root(this);
     private final ThreadLocal<Environment> active = new ThreadLocal<>();
     private final List<AbstractAnnotationProcessor> processors = new ArrayList<>();
@@ -56,7 +67,7 @@ public final class Interpreter implements ExecutionEngine {
 
     public Map<String, ScriptClass> load(CompilationUnit unit, String file) {
         var exports = new LinkedHashMap<String, ScriptClass>();
-        for (var type : load(List.of(new Unit(file, unit)))) {
+        for (var type : load(Collections.singletonList(new Unit(file, unit)))) {
             exports.put(type.getName(), type);
             collectTypes(type, exports);
         }
@@ -73,7 +84,7 @@ public final class Interpreter implements ExecutionEngine {
         // Never retain a live reference to the caller's changing locals as the type namespace.
         Environment symbols = scopeOf(owner).push();
         var types = DeclarationExecutor.declare(this, symbols, owner == null ? null : owner.sourceName(),
-                "", List.of(declaration), processors);
+                "", Collections.singletonList(declaration), processors);
         types.forEach(getCurrentEnv()::defineClass);
     }
 
@@ -128,22 +139,40 @@ public final class Interpreter implements ExecutionEngine {
     }
 
     @Override public Object evaluateExpression(Expression expression) { return expression.accept(expressions); }
-    @Override public Object executeStatement(Statement statement) { return statement.accept(statements); }
+    private volatile cn.langlang.javanter.debug.Debugger debugger;
+    public void debug(cn.langlang.javanter.debug.Debugger value) { debugger = value; }
+    public boolean debugging() { return debugger != null; }
+    public <T> T snippet(String file, Environment locals, Supplier<T> work) {
+        if (debugger == null) return inScope(locals,work);
+        return calls.snippet(file, locals, work);
+    }
+    void finishedDebugRun() {
+        var listener = debugger;
+        if (listener != null) listener.finished();
+    }
+    @Override public Object executeStatement(Statement statement) {
+        var listener = debugger;
+        if (listener != null && statement.getToken() != null &&
+                !(statement instanceof cn.langlang.javanter.ast.statement.BlockStatement)) {
+            calls.before(listener,statement);
+        }
+        return statement.accept(statements);
+    }
     @Override public boolean toBoolean(Object value) { return ValueConversions.toBoolean(value); }
 
     @Override
     public Object invokeMethod(Object target, ScriptMethod method, List<Object> args) {
-        return calls.invoke(target, method, args == null ? List.of() : args, 0);
+        return calls.invoke(target, method, args == null ? Collections.emptyList() : args, 0);
     }
 
     @Override
     public ScriptMethod findConstructor(ScriptClass type, List<Object> args) {
-        return Construction.select(type, args == null ? List.of() : args);
+        return Construction.select(type, args == null ? Collections.emptyList() : args);
     }
 
     @Override
     public RuntimeObject instantiate(ScriptClass type, List<Object> args) {
-        return construction.create(type, args == null ? List.of() : args);
+        return construction.create(type, args == null ? Collections.emptyList() : args);
     }
 
     @Override public void initializeClass(ScriptClass type) { initializer.initializeClass(type); }

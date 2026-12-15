@@ -55,6 +55,8 @@ public class Lexer {
     
     private static final Map<String, TokenType> keywords;
 
+    public static Set<String> keywords() { return Collections.unmodifiableSet(keywords.keySet()); }
+
     /**
      * Static initializer that populates the keyword lookup table.
      * Maps all Java reserved words and keywords to their corresponding token types.
@@ -332,7 +334,7 @@ public class Lexer {
             default:
                 if (isDigit(c)) {
                     scanNumber();
-                } else if (isAlpha(c)) {
+                } else if (isIdentifierStart(c)) {
                     scanIdentifier();
                 } else {
                     throw error("Unexpected character: '" + c + "'");
@@ -498,7 +500,7 @@ public class Lexer {
     }
     
     private void scanIdentifier() {
-        while (isAlphaNumeric(peek())) {
+        while (!isAtEnd() && Character.isJavaIdentifierPart(peek())) {
             advance();
         }
         // "non-sealed" is the only keyword containing '-'
@@ -576,14 +578,6 @@ public class Lexer {
         if (c >= '0' && c <= '9') return c - '0';
         if (c >= 'a' && c <= 'f') return c - 'a' + 10;
         return c - 'A' + 10;
-    }
-    
-    private boolean isAlpha(char c) {
-        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$';
-    }
-    
-    private boolean isAlphaNumeric(char c) {
-        return isAlpha(c) || isDigit(c);
     }
     
     void addToken(TokenType type) {

@@ -10,23 +10,45 @@ import cn.langlang.javanter.ast.type.TypeParameter;
 import cn.langlang.javanter.interpreter.Interpreter;
 import cn.langlang.javanter.lexer.TokenType;
 import cn.langlang.javanter.parser.ParsedSource;
+import cn.langlang.javanter.language.Symbols;
+import cn.langlang.javanter.language.CallBinding;
+import cn.langlang.javanter.language.TypeEngine;
 import java.util.*;
+import java.util.stream.Collectors;
 import static cn.langlang.javanter.analyzer.Diagnostic.Code.*;
 
 /** One visitor per source, with a shared index built before visiting any bodies. */
-public final class StaticAnalyzer extends AnalyzerState {
+public class StaticAnalyzer extends AnalyzerState {
     public record File(String name, ParsedSource source) {}
 
     private record Scope(Map<String, Type> variables, Map<String, TypeInfo> types) {}
     private TypeInfo switchEnum;
     private Expression constructorStart;
 
-    private StaticAnalyzer(File file, Map<String, TypeInfo> classes, Interpreter engine) {
+    private final CompilationUnit unit;
+    private final Symbols symbols;
+    private Map<MethodInvocationExpression,CallBinding> bindings;
+    private TypeEngine resolver;
+    private TypeInfo lexicalOwner;
+    private boolean staticScope;
+    StaticAnalyzer(File file, Map<String, TypeInfo> classes, Interpreter engine, Symbols symbols) {
         super(file.name(), file.source().unit(), classes, engine);
+        this.unit = file.source().unit();
+        this.symbols = symbols;
+    }
+    public TypeEngine types() {
+        if (resolver==null || lexicalOwner!=currentClass || staticScope!=inStaticContext) {
+            lexicalOwner = currentClass;
+            staticScope = inStaticContext;
+            resolver = new TypeEngine(symbols,unit,currentFileName,currentClass==null?null:currentClass.name,
+                    inStaticContext,definedVariables);
+            localTypes.values().forEach(t -> resolver.local(t.declaration));
+        }
+        return resolver;
     }
 
     public static Analysis analyze(ParsedSource source, String fileName) {
-        return analyze(List.of(new File(fileName, source)), new Interpreter(), Set.of("args"));
+        return analyze(Collections.singletonList(new File(fileName, source)), new Interpreter(), Collections.singleton("args"));
     }
 
     public static Analysis analyze(List<File> files, Interpreter engine, Set<String> inputs) {
@@ -35,13 +57,36 @@ public final class StaticAnalyzer extends AnalyzerState {
 
     /** One report per input position, even when several inputs have the same display name. */
     public static List<Analysis> analyzeFiles(List<File> files, Interpreter engine, Set<String> inputs) {
+        var symbols = new Symbols();
+        for (var file:files) symbols.add(file.name(),file.source().unit());
+        return analyzeFiles(files,engine,inputs,symbols,Collections.emptyMap());
+    }
+
+    public static Analysis linkCalls(List<File> files, Interpreter engine) {
+        var symbols = new Symbols();
+        for (var file:files) symbols.add(file.name(),file.source().unit());
+        var selected = new IdentityHashMap<MethodInvocationExpression,CallBinding>();
+        var report = Analysis.combine(analyzeFiles(files,engine,Collections.emptySet(),symbols,Collections.emptyMap(),selected));
+        if (!report.hasErrors()) engine.linkCalls(selected);
+        return report;
+    }
+    public static List<Analysis> analyzeFiles(List<File> files, Interpreter engine, Set<String> inputs,
+                                               Symbols symbols, Map<String,Analysis> unchanged) {
+        return analyzeFiles(files,engine,inputs,symbols,unchanged,null);
+    }
+    private static List<Analysis> analyzeFiles(List<File> files, Interpreter engine, Set<String> inputs,
+                                               Symbols symbols, Map<String,Analysis> unchanged,
+                                               Map<MethodInvocationExpression,CallBinding> bindings) {
         Map<String, TypeInfo> classes = new LinkedHashMap<>();
-        var visitors = files.stream().map(file -> new StaticAnalyzer(file, classes, engine)).toList();
+        var visitors = files.stream().map(file -> new StaticAnalyzer(file, classes, engine, symbols)).collect(Collectors.toList());
         for (var visitor : visitors) visitor.declarations.values().forEach(visitor::linkParents);
         var reports = new ArrayList<Analysis>();
         var position = Comparator.comparingInt(Diagnostic::line).thenComparingInt(Diagnostic::column);
         for (int i = 0; i < files.size(); i++) {
+            var cached = unchanged.get(files.get(i).name());
+            if (cached!=null) { reports.add(cached); continue; }
             var visitor = visitors.get(i);
+            visitor.bindings = bindings;
             var source = files.get(i).source();
             source.unit().getImports().forEach(imp -> imp.accept(visitor));
             source.unit().getTypeDeclarations().forEach(visitor::visitType);
@@ -57,7 +102,7 @@ public final class StaticAnalyzer extends AnalyzerState {
         return reports;
     }
 
-    private void visitType(TypeDeclaration type) {
+    void visitType(TypeDeclaration type) {
         var previous = currentClass;
         var previousParameters = new HashSet<>(typeParameters);
         var previousMethod = currentMethod;
@@ -155,6 +200,16 @@ public final class StaticAnalyzer extends AnalyzerState {
         return null;
     }
 
+    private static Type array(Type type,int dimensions) {
+        return type==null || dimensions==0 ? type : new Type(type.getToken(),type.getName(),type.getTypeArguments(),
+                type.getArrayDimensions()+dimensions,type.getAnnotations());
+    }
+    Type parameterType(ParameterDeclaration param) { return array(param.getType(),param.isVarArgs()?1:0); }
+
+    void define(String name, Type type, cn.langlang.javanter.lexer.Token token) {
+        definedVariables.put(name,type);
+    }
+
     private void method(String name, boolean isStatic, List<TypeParameter> generics, Type result,
                         List<ParameterDeclaration> parameters, BlockStatement body) {
         var previousMethod = currentMethod;
@@ -167,7 +222,7 @@ public final class StaticAnalyzer extends AnalyzerState {
         checkType(result);
         for (var param : parameters) {
             checkType(param.getType());
-            definedVariables.put(param.getName(), param.getType());
+            define(param.getName(), parameterType(param),param.getToken());
         }
         if (body != null) body.accept(this);
         restoreScope(previousVars);
@@ -207,11 +262,12 @@ public final class StaticAnalyzer extends AnalyzerState {
                 addError(node, MISSING_INITIALIZER, "Variable declared with 'var' must have an initializer");
             }
             initializer(type, declarator.getInitializer());
-            Type declared = type;
-            if (type != null && "var".equals(type.getName())
-                    && declarator.getInitializer() instanceof NewObjectExpression created
-                    && created.getAnonymousClassBody() == null) declared = created.getType();
-            definedVariables.put(declarator.getName(), declared);
+            Type declared = array(type,declarator.getArrayDimensions());
+            if (type!=null && "var".equals(type.getName()) && declarator.getInitializer()!=null) {
+                Type inferred = types().inferred(declarator.getInitializer());
+                if (inferred!=null) declared = inferred;
+            }
+            define(declarator.getName(), declared,declarator.getToken());
         }
         return null;
     }
@@ -227,6 +283,7 @@ public final class StaticAnalyzer extends AnalyzerState {
     private void registerLocal(TypeDeclaration type, String key, TypeInfo enclosing) {
         var info = new TypeInfo(key, type, enclosing);
         declarations.put(type, info);
+        resolver = null;
         localTypes.put(key, info);
         linkParents(info);
         for (var nested : SourceTypes.nested(type)) registerLocal(nested, key + "." + nested.getName(), info);
@@ -289,6 +346,8 @@ public final class StaticAnalyzer extends AnalyzerState {
         if (target instanceof NewObjectExpression created && created.getAnonymousClassBody() == null) {
             type = created.getType();
         }
+        if (type == null && (target instanceof MethodInvocationExpression || target instanceof ArrayAccessExpression
+                || target instanceof CastExpression)) type = types().inferred(target);
         if (type == null || type.isArray() || typeParameters.contains(type.getName())) return null;
         return scriptType(type.getName());
     }
@@ -322,15 +381,25 @@ public final class StaticAnalyzer extends AnalyzerState {
                     "Constructor invocation '" + name + "(...)' must be the first statement of a constructor");
         } else if (node.getTarget() == null) {
             checkMethod(node, currentClass, false);
+            bindOverload(node,currentClass);
         } else {
             node.getTarget().accept(this);
             String target = typeName(node.getTarget());
             var owner = target == null ? instanceType(node.getTarget()) : scriptType(target);
-            if (owner != null) checkMethod(node, owner, target != null);
+            if (owner != null) { checkMethod(node, owner, target != null); bindOverload(node,owner); }
             else checkHostMethod(node, target == null ? null : hostType(target));
         }
         node.getArguments().forEach(arg -> arg.accept(this));
         return null;
+    }
+
+    private void bindOverload(MethodInvocationExpression call,TypeInfo owner) {
+        if (bindings==null || owner==null || owner.declaration==null) return;
+        var candidates = new ArrayList<TypeInfo.Signature>();
+        owner.collectMethods(call.getMethodName(),candidates,new HashSet<>());
+        if (candidates.size()<2) return;
+        var binding = types().binding(call);
+        if (binding!=null) bindings.put(call,binding);
     }
 
     @Override
@@ -383,8 +452,8 @@ public final class StaticAnalyzer extends AnalyzerState {
         if (body != null) {
             var previous = currentClass;
             var info = new TypeInfo(node.getType().getName() + "$anonymous", null, previous);
-            info.members(body.stream().filter(FieldDeclaration.class::isInstance).map(FieldDeclaration.class::cast).toList(),
-                    body.stream().filter(MethodDeclaration.class::isInstance).map(MethodDeclaration.class::cast).toList());
+            info.members(body.stream().filter(FieldDeclaration.class::isInstance).map(FieldDeclaration.class::cast).collect(Collectors.toList()),
+                    body.stream().filter(MethodDeclaration.class::isInstance).map(MethodDeclaration.class::cast).collect(Collectors.toList()));
             var parent = scriptType(node.getType().getName());
             if (parent != null) info.parents.add(parent);
             currentClass = info;
@@ -526,7 +595,9 @@ public final class StaticAnalyzer extends AnalyzerState {
         if (node.getVariable() != null) {
             checkType(node.getVariable().getType());
             for (LocalVariableDeclaration.VariableDeclarator declarator : node.getVariable().getDeclarators()) {
-                definedVariables.put(declarator.getName(), node.getVariable().getType());
+                var declared = node.getVariable().getType();
+                if ("var".equals(declared.getName())) declared = types().element(node.getIterable());
+                define(declarator.getName(),declared,declarator.getToken());
             }
         }
         node.getBody().accept(this);
@@ -577,6 +648,7 @@ public final class StaticAnalyzer extends AnalyzerState {
     private void restoreScope(Scope snapshot) {
         definedVariables.clear();
         definedVariables.putAll(snapshot.variables);
+        if (!localTypes.equals(snapshot.types)) resolver = null;
         localTypes.clear();
         localTypes.putAll(snapshot.types);
     }
@@ -701,7 +773,7 @@ public final class StaticAnalyzer extends AnalyzerState {
     @Override
     public Void visitCatchClause(CatchClause node) {
         var previousVars = scope();
-        definedVariables.put(node.getExceptionName(), null);
+        definedVariables.put(node.getExceptionName(), node.getExceptionTypes().get(0));
         node.getBody().accept(this);
         restoreScope(previousVars);
         return null;

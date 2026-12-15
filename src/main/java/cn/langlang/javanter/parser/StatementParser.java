@@ -30,7 +30,12 @@ public class StatementParser {
         this.expressionParser = expressionParser;
     }
 
+    BlockCache previous, next;
     public BlockStatement parseBlock() {
+        if (next != null) {
+            var cached = next.lookup(previous, reader);
+            if (cached != null) return cached;
+        }
         Token token = reader.previous();
         List<Statement> statements = new ArrayList<>();
 
@@ -39,7 +44,9 @@ public class StatementParser {
         }
 
         reader.consume(TokenType.RBRACE, "Expected '}' after block");
-        return new BlockStatement(token, statements);
+        var result = new BlockStatement(token, statements);
+        if (next != null) next.save(token,reader.previous(),result);
+        return result;
     }
 
     public Statement parseStatement() {
@@ -354,6 +361,7 @@ public class StatementParser {
 
         do {
             String name = expressionParser.consumeIdentifier("Expected variable name");
+            Token nameToken = reader.previous();
 
             int arrayDims = 0;
             while (reader.match(TokenType.LBRACKET)) {
@@ -377,7 +385,7 @@ public class StatementParser {
                 }
             }
 
-            declarators.add(new LocalVariableDeclaration.VariableDeclarator(name, initializer, arrayDims));
+            declarators.add(new LocalVariableDeclaration.VariableDeclarator(nameToken, name, initializer, arrayDims));
         } while (reader.match(TokenType.COMMA));
 
         reader.consume(TokenType.SEMICOLON, "Expected ';' after variable declaration");
@@ -477,7 +485,7 @@ public class StatementParser {
 
         String name = expressionParser.consumeIdentifier("Expected variable name");
         LocalVariableDeclaration.VariableDeclarator declarator =
-            new LocalVariableDeclaration.VariableDeclarator(name, null, 0);
+            new LocalVariableDeclaration.VariableDeclarator(reader.previous(),name, null, 0);
         LocalVariableDeclaration variable = new LocalVariableDeclaration(
             token, modifiers, type, Arrays.asList(declarator), annotations);
 

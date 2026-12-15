@@ -21,6 +21,13 @@ final class MethodCalls {
     // Track the active statement without allocating a new stack element on every step.
     private static final class Frame {
         final ScriptMethod method;
+        String snippet;
+        Environment locals;
+        Frame(String file, Environment locals) {
+            this.method = null;
+            this.snippet = file;
+            this.locals = locals;
+        }
         int line;
 
         Frame(ScriptMethod method) {
@@ -29,16 +36,39 @@ final class MethodCalls {
         }
 
         InterpreterStackTraceElement snapshot() {
+            if (method == null) return new InterpreterStackTraceElement("", "<snippet>", snippet, line);
             ScriptClass owner = method.getDeclaringClass();
             return new InterpreterStackTraceElement(owner == null ? "Unknown" : owner.getQualifiedName(),
                     method.getName(), owner == null ? null : owner.sourceName(), line);
         }
     }
 
+    <T> T snippet(String file, Environment locals, java.util.function.Supplier<T> work) {
+        frames.get().add(new Frame(file, locals));
+        try { return engine.inScope(locals, work); }
+        finally { pop(); }
+    }
+
+    void before(cn.langlang.javanter.debug.Debugger debugger, cn.langlang.javanter.ast.statement.Statement statement) {
+        var stack = frames.get();
+        var current = stack.isEmpty() ? null : stack.get(stack.size()-1);
+        if (current != null) current.line = statement.getLine();
+        var scope = engine.getCurrentEnv();
+        var owner = scope.getCurrentClass();
+        String file = current != null && current.method == null ? current.snippet :
+                owner == null ? "<input>" : owner.sourceName();
+        debugger.statement(file, statement.getLine(), statement.getColumn(), stack.size(),
+                () -> scope.debugLocals(current == null ? null : current.locals), () -> {
+                    var result = new ArrayList<InterpreterStackTraceElement>();
+                    for (int i=stack.size()-1; i>=0; i--) result.add(stack.get(i).snapshot());
+                    return result;
+                });
+    }
+
     private void pop() {
         var stack = frames.get();
         stack.remove(stack.size() - 1);
-        if (stack.isEmpty()) frames.remove();
+        if (stack.isEmpty()) { frames.remove(); engine.finishedDebugRun(); }
     }
 
     InterpreterException failure(String message, Throwable cause) {
@@ -61,13 +91,14 @@ final class MethodCalls {
             }
             if (body == null) return null;
             Environment locals = bind((RuntimeObject) target, method, args);
+            frame.locals = locals;
             return engine.inScope(locals, () -> {
                 var statements = body.getStatements();
                 for (int i = firstStatement; i < statements.size(); i++) {
                     var statement = statements.get(i);
                     if (statement.getToken() != null) frame.line = statement.getLine();
                     // A direct return has no enclosing script blocks or finally clauses to unwind.
-                    if (statement instanceof ReturnStatement result) {
+                    if (!engine.debugging() && statement instanceof ReturnStatement result) {
                         return result.getExpression() == null ? null : engine.evaluateExpression(result.getExpression());
                     }
                     engine.executeStatement(statement);

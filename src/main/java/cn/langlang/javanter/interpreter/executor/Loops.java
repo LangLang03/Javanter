@@ -6,6 +6,7 @@ import cn.langlang.javanter.interpreter.Interpreter;
 import cn.langlang.javanter.runtime.exception.BreakException;
 import cn.langlang.javanter.runtime.exception.ContinueException;
 import java.lang.reflect.Array;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -16,9 +17,9 @@ record Loops(Interpreter engine) {
 
     Object run(Statement loop, String label) {
         if (loop instanceof WhileStatement node) {
-            repeat(node.getCondition(), node.getBody(), List.of(), label);
+            repeat(node.getCondition(), node.getBody(), Collections.emptyList(), label);
         } else if (loop instanceof DoStatement node) {
-            if (iteration(node.getBody(), label)) repeat(node.getCondition(), node.getBody(), List.of(), label);
+            if (iteration(node.getBody(), label)) repeat(node.getCondition(), node.getBody(), Collections.emptyList(), label);
         } else if (loop instanceof ForStatement node) {
             engine.inScope(engine.getCurrentEnv().push(), () -> {
                 node.getInits().forEach(engine::executeStatement);
@@ -39,7 +40,7 @@ record Loops(Interpreter engine) {
         while (condition == null || engine.toBoolean(engine.evaluateExpression(condition))) {
             if (!iteration(body, label)) return;
             for (int i = 0; i < updates.size(); i++) engine.evaluateExpression(updates.get(i));
-            if (warmup > 0 && --warmup == 0 && IntegralLoop.tryRun(engine.getCurrentEnv(), condition, body, updates)) return;
+            if (warmup > 0 && --warmup == 0 && !engine.debugging() && IntegralLoop.tryRun(engine.getCurrentEnv(), condition, body, updates)) return;
         }
     }
 
@@ -49,7 +50,7 @@ record Loops(Interpreter engine) {
             for (Object value : values) if (!element(node, label, value)) break;
         } else if (source.getClass().isArray()) {
             int size = Array.getLength(source);
-            if (size > WARMUP_ITERATIONS && IntegralLoop.tryEach(engine.getCurrentEnv(), node, source)) return;
+            if (size > WARMUP_ITERATIONS && !engine.debugging() && IntegralLoop.tryEach(engine.getCurrentEnv(), node, source)) return;
             for (int i = 0; i < size; i++) if (!element(node, label, Array.get(source, i))) break;
         } else if (source instanceof Map) {
             throw new IllegalArgumentException("Cannot iterate over a Map directly; use entrySet(), keySet() or values()");

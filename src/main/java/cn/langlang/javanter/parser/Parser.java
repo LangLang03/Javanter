@@ -51,6 +51,12 @@ public class Parser {
         return parseProgram(header());
     }
 
+    public ParsedSource parseSource(BlockCache previous, BlockCache next) {
+        statementParser.previous = previous;
+        statementParser.next = next;
+        return parseSource();
+    }
+
     public ParsedSource parseSource() {
         CompilationUnit header = header();
         if (header.getPackageDeclaration() != null || startsType()) {
@@ -90,7 +96,7 @@ public class Parser {
         PackageDeclaration pkg = reader.match(TokenType.PACKAGE) ? parsePackageDeclaration() : null;
         List<ImportDeclaration> imports = new ArrayList<>();
         while (reader.match(TokenType.IMPORT)) imports.add(parseImportDeclaration());
-        return new CompilationUnit(token, pkg, imports, List.of());
+        return new CompilationUnit(token, pkg, imports, Collections.emptyList());
     }
 
     private CompilationUnit parseProgram(CompilationUnit header) {

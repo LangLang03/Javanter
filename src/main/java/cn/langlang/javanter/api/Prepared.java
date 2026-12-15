@@ -8,6 +8,7 @@ import cn.langlang.javanter.parser.ParsedSource;
 import cn.langlang.javanter.parser.Parser;
 import cn.langlang.javanter.runtime.exception.ControlFlow;
 import cn.langlang.javanter.runtime.exception.ReturnException;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BiFunction;
@@ -24,11 +25,11 @@ public final class Prepared<T> {
 
     public static Prepared<Object> expression(Source source) {
         var expression = source.parse(Parser::parseExpression);
-        var unit = new CompilationUnit(expression.getToken(), null, List.of(), List.of());
+        var unit = new CompilationUnit(expression.getToken(), null, Collections.emptyList(), Collections.emptyList());
         var statement = new ExpressionStatement(expression.getToken(), expression);
-        var file = new StaticAnalyzer.File(source.name(), new ParsedSource.Snippet(unit, List.of(statement)));
+        var file = new StaticAnalyzer.File(source.name(), new ParsedSource.Snippet(unit, Collections.singletonList(statement)));
         return new Prepared<>((engine, inputs) -> {
-            AnalysisException.check(StaticAnalyzer.analyze(List.of(file), engine, inputs.keySet()));
+            AnalysisException.check(StaticAnalyzer.analyze(Collections.singletonList(file), engine, inputs.keySet()));
             var locals = engine.getGlobalEnv().push();
             inputs.forEach((name, value) -> Input.install(locals, name, value));
             return engine.inScope(locals, () -> engine.evaluateExpression(expression));
@@ -44,10 +45,10 @@ public final class Prepared<T> {
     static Prepared<Execution> snippet(ParsedSource.Snippet snippet, String fileName) {
         var file = new StaticAnalyzer.File(fileName, snippet);
         return new Prepared<>((engine, inputs) -> {
-            AnalysisException.check(StaticAnalyzer.analyze(List.of(file), engine, inputs.keySet()));
+            AnalysisException.check(StaticAnalyzer.analyze(Collections.singletonList(file), engine, inputs.keySet()));
             var locals = engine.imports(snippet.unit()).push();
             inputs.forEach((name, value) -> Input.install(locals, name, value));
-            Object value = engine.inScope(locals, () -> {
+            Object value = engine.snippet(fileName, locals, () -> {
                 try {
                     snippet.statements().forEach(engine::executeStatement);
                     return null;

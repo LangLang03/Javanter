@@ -6,6 +6,8 @@ import cn.langlang.javanter.ast.misc.SourceTypes;
 import cn.langlang.javanter.ast.type.Type;
 import cn.langlang.javanter.interpreter.Interpreter;
 import cn.langlang.javanter.language.Symbols;
+import cn.langlang.javanter.language.TypeEngine.Definition;
+import cn.langlang.javanter.language.LanguageService.HostSymbol;
 import cn.langlang.javanter.lexer.Token;
 import cn.langlang.javanter.parser.ParsedSource;
 import java.util.*;
@@ -15,18 +17,16 @@ public final class References extends StaticAnalyzer {
     private final Map<Token,Token> uses = new IdentityHashMap<>();
     private final Map<Type,Token> variables = new IdentityHashMap<>();
     private final Map<Token,String> declared = new IdentityHashMap<>();
-    private final Symbols table;
+    private final Map<Token,HostSymbol> hosts = new IdentityHashMap<>();
 
     private References(File file,Symbols symbols) {
         super(file,new HashMap<>(),new Interpreter(),symbols);
-        this.table = symbols;
     }
     public static References collect(File file,Symbols symbols) {
         var refs = new References(file,symbols);
         var parsed = file.source();
         for (var imp:parsed.unit().getImports()) {
-            var token = symbols.typeToken(imp.ownerName());
-            if (token!=null) refs.uses.put(imp.getToken(),token);
+            if (imp.isStatic() || !imp.isAsterisk()) refs.bind(imp.getToken(),refs.types().typeDefinition(imp.ownerName()));
         }
         parsed.unit().getTypeDeclarations().forEach(refs::visitType);
         if (parsed instanceof ParsedSource.Snippet snippet) {
@@ -37,6 +37,11 @@ public final class References extends StaticAnalyzer {
     }
     public Map<Token,String> declarations() { return declared; }
     public Map<Token,Token> uses() { return uses; }
+    public Map<Token,HostSymbol> hosts() { return hosts; }
+    private void bind(Token token,Definition definition) {
+        use(token,definition.token());
+        if (token!=null && definition.host()!=null) hosts.put(token,definition.host());
+    }
     private void declare(Token token,String name) {
         if (token!=null) { declared.put(token,name); uses.put(token,token); }
     }
@@ -68,23 +73,23 @@ public final class References extends StaticAnalyzer {
     }
     @Override void checkType(Type type) {
         if (type==null) return;
-        use(type.getToken(),table.typeToken(names.resolve(type.getName(),key -> table.typeToken(key)!=null)));
+        bind(type.getToken(),types().typeDefinition(type.getName()));
         for (var arg:type.getTypeArguments()) { checkType(arg.getType()); checkType(arg.getBoundType()); }
     }
     @Override public Void visitIdentifierExpression(IdentifierExpression id) {
         var name = id.getName();
-        var definition = definedVariables.containsKey(name) ? variables.get(definedVariables.get(name)) : types().definition(null,name);
-        use(id.getToken(),definition);
+        if (definedVariables.containsKey(name)) use(id.getToken(),variables.get(definedVariables.get(name)));
+        else bind(id.getToken(),types().valueDefinition(null,name));
         return null;
     }
     @Override public Void visitMethodInvocationExpression(MethodInvocationExpression call) {
-        use(call.getToken(),types().methodToken(call));
+        bind(call.getToken(),types().methodDefinition(call));
         if (call.getTarget()!=null) call.getTarget().accept(this);
         call.getArguments().forEach(a -> a.accept(this));
         return null;
     }
     @Override public Void visitFieldAccessExpression(FieldAccessExpression field) {
-        use(field.getToken(),types().definition(field.getTarget(),field.getFieldName()));
+        bind(field.getToken(),types().valueDefinition(field.getTarget(),field.getFieldName()));
         return field.getTarget().accept(this);
     }
     @Override public Void visitCastExpression(CastExpression node) {

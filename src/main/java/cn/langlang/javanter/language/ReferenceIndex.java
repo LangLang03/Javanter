@@ -3,11 +3,13 @@ package cn.langlang.javanter.language;
 import cn.langlang.javanter.analyzer.*;
 import cn.langlang.javanter.lexer.*;
 import cn.langlang.javanter.language.LanguageService.Range;
+import cn.langlang.javanter.language.LanguageService.HostSymbol;
 import java.util.*;
 
 /** Build lazily. No references are resolved from spelling alone. */
 final class ReferenceIndex {
     private final Map<Range,Range> targets = new LinkedHashMap<>();
+    private final Map<Range,HostSymbol> hosts = new LinkedHashMap<>();
     private final Map<Range,String> names = new LinkedHashMap<>();
     private final Set<Range> uncertain = new HashSet<>();
     private record Document(List<Token> tokens, int[] lines, String text) {
@@ -46,6 +48,10 @@ final class ReferenceIndex {
         refs.forEach((file,ref) -> {
             var doc = new Document(texts.get(file));
             docs.put(file,doc);
+            ref.hosts().forEach((token,host) -> {
+                var range = doc.range(file,token,host.name());
+                if (range!=null) hosts.put(range,host);
+            });
             ref.declarations().forEach((token,name) -> {
                 var range = doc.range(file,token,name);
                 if (range!=null) { definitions.put(token,range); names.put(range,name); }
@@ -59,8 +65,10 @@ final class ReferenceIndex {
             else targets.put(range,target);
         }));
     }
-    Optional<Range> at(String file,int caret) {
-        for (var e:targets.entrySet()) {
+    Optional<Range> at(String file,int caret) { return find(targets,file,caret); }
+    Optional<HostSymbol> hostAt(String file,int caret) { return find(hosts,file,caret); }
+    private static <T> Optional<T> find(Map<Range,T> entries,String file,int caret) {
+        for (var e:entries.entrySet()) {
             var r = e.getKey();
             if (r.file().equals(file) && caret>=r.start() && caret<=r.end()) return Optional.of(e.getValue());
         }

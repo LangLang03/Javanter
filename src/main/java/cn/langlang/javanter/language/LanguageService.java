@@ -144,7 +144,7 @@ public final class LanguageService {
             var texts = new LinkedHashMap<String,String>();
             var refs = new LinkedHashMap<String,References>();
             documents.forEach((file,doc) -> {
-                if (doc.error!=null) return;
+                if (doc.tree==null) return;
                 texts.put(file,doc.text);
                 refs.put(file,References.collect(new StaticAnalyzer.File(file,doc.tree),symbols));
             });
@@ -153,6 +153,13 @@ public final class LanguageService {
         return index;
     }
     public Optional<Range> definition(String file,int caret) { return references().at(file,caret); }
+    /** A loaded class, one of its fields, or the exact overload selected at a call site. */
+    public record HostSymbol(Class<?> owner, String field, java.lang.reflect.Method method) {
+        public String name() {
+            return method!=null ? method.getName() : field!=null ? field : owner.getSimpleName();
+        }
+    }
+    public Optional<HostSymbol> hostDefinition(String file,int caret) { return references().hostAt(file,caret); }
     /** Includes the declaration. */
     public List<Range> references(String file,int caret) {
         return definition(file,caret).map(references()::uses).orElseGet(Collections::emptyList);

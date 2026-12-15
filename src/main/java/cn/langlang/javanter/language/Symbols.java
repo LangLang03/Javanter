@@ -14,7 +14,11 @@ import static java.lang.reflect.Modifier.*;
 public final class Symbols {
     public enum Kind { CLASS, INTERFACE, ENUM, ENUM_MEMBER, FIELD, CONSTANT, METHOD, VARIABLE, PACKAGE, KEYWORD }
     record Member(String name, Kind kind, TypeRef type, List<TypeRef> params, boolean varargs, int flags,
-                  Map<String,List<TypeRef>> bounds, String owner, Token token) {
+                  Map<String,List<TypeRef>> bounds, String owner, Token token, java.lang.reflect.Method hostMethod) {
+        Member(String name, Kind kind, TypeRef type, List<TypeRef> params, boolean varargs, int flags,
+               Map<String,List<TypeRef>> bounds, String owner, Token token) {
+            this(name,kind,type,params,varargs,flags,bounds,owner,token,null);
+        }
         boolean isMethod() { return kind == METHOD; }
         int arity() { return params.size(); }
         String label() {
@@ -32,7 +36,7 @@ public final class Symbols {
             bounds.keySet().forEach(values::remove);
             var limits = new LinkedHashMap<String,List<TypeRef>>();
             bounds.forEach((k,v) -> limits.put(k,map(v,b -> b.substitute(values))));
-            return new Member(name,kind,type.substitute(values),map(params,p -> p.substitute(values)),varargs,flags,limits,owner,token);
+            return new Member(name,kind,type.substitute(values),map(params,p -> p.substitute(values)),varargs,flags,limits,owner,token,hostMethod);
         }
     }
     record Decl(String file, SourceTypes names, String qualified, TypeDeclaration type) {
@@ -129,7 +133,7 @@ public final class Symbols {
                 for (var p : m.getTypeParameters()) bounds.put(p.getName(),map(Arrays.asList(p.getBounds()),TypeRef::reflect));
                 result.add(new Member(m.getName(),METHOD,reflect(m.getGenericReturnType()),
                         map(Arrays.asList(m.getGenericParameterTypes()),TypeRef::reflect),m.isVarArgs(),m.getModifiers(),
-                        bounds,m.getDeclaringClass().getName(),null));
+                        bounds,m.getDeclaringClass().getName(),null,m));
             }
             for (var nested : cls.getClasses()) if (!nested.isSynthetic()) result.add(value(nested.getSimpleName(),
                     kind(nested.getModifiers()),of(nested.getName()),STATIC | PUBLIC,cls.getName(),null));

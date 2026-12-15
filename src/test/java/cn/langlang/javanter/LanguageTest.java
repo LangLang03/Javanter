@@ -15,6 +15,43 @@ class LanguageTest {
         var file = project(code.replace("|",""));
         assertEquals(type,file.receiverType(MAIN,code.indexOf('|')).orElse(""),code);
     }
+    @Test void hostAndProjectDefinitions() throws Exception {
+        String code = "import java.util.List; class Example { String a; void run(List<String> words){ "
+                + "System.out.println(words.get(0).trim()); this.a = String.valueOf(42); } }";
+        var file = project(code);
+        assertEquals(List.class,file.hostDefinition(MAIN,code.indexOf("List")).orElseThrow().owner());
+        assertEquals(String.class,file.hostDefinition(MAIN,code.indexOf("String")).orElseThrow().owner());
+        assertEquals(System.class,file.hostDefinition(MAIN,code.indexOf("System")).orElseThrow().owner());
+        assertEquals("out",file.hostDefinition(MAIN,code.indexOf("out")).orElseThrow().field());
+        assertEquals(java.io.PrintStream.class.getMethod("println",String.class),
+                file.hostDefinition(MAIN,code.indexOf("println")).orElseThrow().method());
+        assertEquals(List.class.getMethod("get",int.class),file.hostDefinition(MAIN,code.indexOf("get")).orElseThrow().method());
+        assertEquals(String.class.getMethod("trim"),file.hostDefinition(MAIN,code.indexOf("trim")).orElseThrow().method());
+        assertEquals(String.class.getMethod("valueOf",int.class),file.hostDefinition(MAIN,code.indexOf("valueOf")).orElseThrow().method());
+        assertEquals(code.indexOf("a;"),file.definition(MAIN,code.indexOf("a =")).orElseThrow().start());
+        assertTrue(file.hostDefinition(MAIN,code.indexOf("a =")).isEmpty());
+        assertTrue(project("String x = \"String\";").hostDefinition(MAIN,13).isEmpty());
+    }
+    @Test void outlinePreservesGenericsAndLocatesOverloads() throws Exception {
+        var method = List.class.getMethod("get",int.class);
+        var list = HostOutline.generate(new LanguageService.HostSymbol(List.class,null,method));
+        assertTrue(list.source().contains("interface List<E> extends Collection<E>"));
+        assertTrue(list.source().split("\n")[list.row()].contains("E get(int arg0);"));
+        assertFalse(list.source().contains(") {"));
+        var field = HostOutline.generate(new LanguageService.HostSymbol(System.class,"out",null));
+        assertTrue(field.source().split("\n")[field.row()].contains("PrintStream out;"));
+        var format = String.class.getMethod("format",String.class,Object[].class);
+        var type = HostOutline.generate(new LanguageService.HostSymbol(String.class,null,format));
+        assertTrue(type.source().split("\n")[type.row()].contains("format(String arg0, Object... arg1);"));
+        assertTrue(type.source().contains("String(char[] arg0);"));
+    }
+    @Test void recoveredNavigationIsReadOnly() {
+        String code = "class A { String field; void run(){ field.trim(); int x = ; } }";
+        var file = project(code);
+        assertEquals(code.indexOf("field"),file.definition(MAIN,code.lastIndexOf("field")).orElseThrow().start());
+        assertEquals(String.class,file.hostDefinition(MAIN,code.indexOf("trim")).orElseThrow().owner());
+        assertThrows(IllegalStateException.class,() -> file.rename(MAIN,code.indexOf("field"),"other"));
+    }
     @Test void nestedHostTypes() {
         receiver("java.lang.String","import java.util.*; Map<Integer,List<String>> names; names.get(1).get(0).|");
         receiver("java.lang.String","var a = List.of(\"hi\"); var b = a.get(0); b.trim().|");

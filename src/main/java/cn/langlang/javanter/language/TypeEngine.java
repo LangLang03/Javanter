@@ -5,6 +5,7 @@ import cn.langlang.javanter.ast.expression.*;
 import cn.langlang.javanter.ast.misc.*;
 import cn.langlang.javanter.ast.type.Type;
 import cn.langlang.javanter.runtime.ClassLoading;
+import cn.langlang.javanter.language.LanguageService.HostSymbol;
 import java.util.*;
 import cn.langlang.javanter.lexer.Token;
 import static cn.langlang.javanter.language.Symbols.*;
@@ -279,18 +280,43 @@ public final class TypeEngine {
         for (var m:methods) if (m.getToken()==match.method().token()) return new CallBinding(d.qualified(),m);
         return null;
     }
-    public Token methodToken(MethodInvocationExpression call) {
-        var selected = select(call);
-        return selected==null ? null : selected.method().token();
+    /** A binding is either a source token or a host declaration, never a spelling match. */
+    public record Definition(Token token, HostSymbol host) {}
+    private static final Definition UNRESOLVED = new Definition(null,null);
+    public Definition typeDefinition(String name) {
+        String qualified = lookup(name).name();
+        var decl = declaration(qualified);
+        if (decl!=null) return new Definition(decl.type().getToken(),null);
+        var cls = host(qualified);
+        return cls==null ? UNRESOLVED : new Definition(null,new HostSymbol(cls,null,null));
     }
-    public Token definition(Expression receiver,String name) {
+    private Definition memberDefinition(Member member) {
+        if (member.token()!=null) return new Definition(member.token(),null);
+        var method = member.hostMethod();
+        if (method!=null) return new Definition(null,new HostSymbol(method.getDeclaringClass(),null,method));
+        if (member.isMethod()) return UNRESOLVED;
+        if (value(member).staticOnly) return typeDefinition(member.type().name());
+        Class<?> cls = host(member.owner());
+        return cls==null ? UNRESOLVED : new Definition(null,new HostSymbol(cls,member.name(),null));
+    }
+    public Definition methodDefinition(MethodInvocationExpression call) {
+        var selected = select(call);
+        return selected==null ? UNRESOLVED : memberDefinition(selected.method());
+    }
+    public Token methodToken(MethodInvocationExpression call) { return methodDefinition(call).token(); }
+    public Token definition(Expression receiver,String name) { return valueDefinition(receiver,name).token(); }
+    public Definition valueDefinition(Expression receiver,String name) {
         var target = infer(receiver);
-        if (receiver!=null && target==null) return null;
-        for (var m:target==null?implicit():members(target.type)) {
-            if (!m.isMethod() && m.name().equals(name) && (target==null || target.staticOnly==isStatic(m.flags()))) return m.token();
+        if (receiver!=null && target==null) {
+            String base = dotted(receiver);
+            return base.isEmpty() ? UNRESOLVED : typeDefinition(base+"."+name);
         }
-        var type = declaration(lookup(name).name());
-        return target!=null || type==null ? null : type.type().getToken();
+        if (target!=null && target.type.dimensions()>0 && name.equals("length")) return UNRESOLVED;
+        for (var m:target==null?implicit():members(target.type)) {
+            if (!m.isMethod() && m.name().equals(name) && (target==null || target.staticOnly==isStatic(m.flags())))
+                return memberDefinition(m);
+        }
+        return target==null ? typeDefinition(name) : UNRESOLVED;
     }
     Overloads.Match select(MethodInvocationExpression call) {
         var target = infer(call.getTarget());

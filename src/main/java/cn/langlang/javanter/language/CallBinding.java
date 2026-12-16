@@ -8,11 +8,23 @@ import java.util.*;
 public final class CallBinding {
     private final MethodDeclaration declaration;
     private final String owner;
+    // Monomorphic inline cache: recursive and repeated calls normally see one receiver type.
+    private volatile ScriptClass cachedType;
+    private volatile ScriptMethod cachedMethod;
     CallBinding(String owner,MethodDeclaration declaration) {
         this.owner = owner;
         this.declaration = declaration;
     }
     public ScriptMethod resolve(ScriptClass type) {
+        if (type == cachedType && cachedMethod != null) return cachedMethod;
+        ScriptMethod resolved = resolveUncached(type);
+        if (resolved != null) {
+            cachedMethod = resolved;
+            cachedType = type;
+        }
+        return resolved;
+    }
+    private ScriptMethod resolveUncached(ScriptClass type) {
         for (var c=type;c!=null;c=c.getSuperClass()) {
             var methods = c.getMethods().get(declaration.getName());
             if (methods==null) continue;

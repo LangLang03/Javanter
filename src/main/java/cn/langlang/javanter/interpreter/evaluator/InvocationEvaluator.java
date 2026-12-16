@@ -5,6 +5,7 @@ import cn.langlang.javanter.ast.statement.Statement;
 import cn.langlang.javanter.interpreter.AccessController;
 import cn.langlang.javanter.interpreter.ImportedMethod;
 import cn.langlang.javanter.interpreter.Interpreter;
+import cn.langlang.javanter.runtime.environment.Environment;
 import cn.langlang.javanter.runtime.exception.ControlFlow;
 import cn.langlang.javanter.runtime.exception.ReturnException;
 import cn.langlang.javanter.runtime.model.*;
@@ -18,6 +19,27 @@ record InvocationEvaluator(Interpreter engine) {
     Object evaluate(MethodInvocationExpression node) {
         var target = node.getTarget();
         Object receiver = target == null ? null : engine.evaluateExpression(target);
+        if (node.getArguments().size() == 1) {
+            Object arg = engine.evaluateExpression(node.getArguments().get(0));
+            String name = node.getMethodName();
+            var binding = engine.binding(node);
+            if (binding != null) {
+                var scope = engine.getCurrentEnv();
+                Object value = target == null ? scope.getThisObject() : receiver;
+                ScriptClass type = value instanceof RuntimeObject instance ? instance.getScriptClass()
+                        : value instanceof ScriptClass cls ? cls : target == null ? scope.getCurrentClass() : null;
+                if (type != null) {
+                    var method = binding.resolve(type);
+                    if (method != null && (method.isStatic() || value instanceof RuntimeObject)) {
+                        return invokeUnary(value, type, method, arg, scope);
+                    }
+                }
+            }
+            var args = Collections.singletonList(arg);
+            if (target == null) return implicit(name, args);
+            if (receiver == null) throw new NullPointerException("Cannot call " + name + " on null");
+            return dispatch(receiver, name, args);
+        }
         var args = arguments(node.getArguments());
         String name = node.getMethodName();
         var binding = engine.binding(node);
@@ -28,7 +50,7 @@ record InvocationEvaluator(Interpreter engine) {
                     : value instanceof ScriptClass cls ? cls : target==null ? scope.getCurrentClass() : null;
             if (type!=null) {
                 var method = binding.resolve(type);
-                if (method!=null && (method.isStatic() || value instanceof RuntimeObject)) return invoke(value,type,method,args);
+                if (method!=null && (method.isStatic() || value instanceof RuntimeObject)) return invoke(value,type,method,args,scope);
             }
         }
         if (target == null) return implicit(name, args);
@@ -162,12 +184,25 @@ record InvocationEvaluator(Interpreter engine) {
     }
 
     private Object invoke(Object target, ScriptClass type, ScriptMethod method, List<Object> args) {
-        AccessController.checkMethodAccess(method, type, engine.getCurrentEnv());
+        return invoke(target, type, method, args, engine.getCurrentEnv());
+    }
+
+    private Object invoke(Object target, ScriptClass type, ScriptMethod method, List<Object> args, Environment scope) {
+        AccessController.checkMethodAccess(method, type, scope);
         if (method.isStatic()) {
             engine.initializeClass(method.getDeclaringClass() == null ? type : method.getDeclaringClass());
             target = null;
         }
         return engine.invokeMethod(target, method, args);
+    }
+
+    private Object invokeUnary(Object target, ScriptClass type, ScriptMethod method, Object arg, Environment scope) {
+        AccessController.checkMethodAccess(method, type, scope);
+        if (method.isStatic()) {
+            engine.initializeClass(method.getDeclaringClass() == null ? type : method.getDeclaringClass());
+            target = null;
+        }
+        return engine.invokeMethod(target, method, arg);
     }
 
     private static ScriptMethod defaultMethod(ScriptClass type, String name, List<Object> args) {

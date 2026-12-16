@@ -55,11 +55,55 @@ public final class ExpressionEvaluator extends AbstractASTVisitor<Object> {
     @Override
     public Object visitBinaryExpression(BinaryExpression node) {
         Object left = eval(node.getLeft());
-        return switch (node.getOperator()) {
-            case AND -> interpreter.toBoolean(left) && interpreter.toBoolean(eval(node.getRight()));
-            case OR -> interpreter.toBoolean(left) || interpreter.toBoolean(eval(node.getRight()));
-            default -> Operators.binary(node.getOperator(), left, eval(node.getRight()));
-        };
+        var operator = node.getOperator();
+        if (operator == TokenType.AND) return interpreter.toBoolean(left) && interpreter.toBoolean(eval(node.getRight()));
+        if (operator == TokenType.OR) return interpreter.toBoolean(left) || interpreter.toBoolean(eval(node.getRight()));
+        Object right = eval(node.getRight());
+        // Primitive fast path: arithmetic and comparisons dominate interpreted loops and recursion.
+        if (left instanceof Integer a && right instanceof Integer b) {
+            switch (operator) {
+                case PLUS: return a + b;
+                case MINUS: return a - b;
+                case STAR: return a * b;
+                case SLASH: return a / b;
+                case PERCENT: return a % b;
+                case EQ: return a.intValue() == b.intValue();
+                case NE: return a.intValue() != b.intValue();
+                case LT: return a < b;
+                case LE: return a <= b;
+                case GT: return a > b;
+                case GE: return a >= b;
+                case AMPERSAND: return a & b;
+                case PIPE: return a | b;
+                case CARET: return a ^ b;
+                case LSHIFT: return a << b;
+                case RSHIFT: return a >> b;
+                case URSHIFT: return a >>> b;
+                default: break;
+            }
+        } else if (left instanceof Long a && right instanceof Long b) {
+            switch (operator) {
+                case PLUS: return a + b;
+                case MINUS: return a - b;
+                case STAR: return a * b;
+                case SLASH: return a / b;
+                case PERCENT: return a % b;
+                case EQ: return a.longValue() == b.longValue();
+                case NE: return a.longValue() != b.longValue();
+                case LT: return a < b;
+                case LE: return a <= b;
+                case GT: return a > b;
+                case GE: return a >= b;
+                case AMPERSAND: return a & b;
+                case PIPE: return a | b;
+                case CARET: return a ^ b;
+                case LSHIFT: return a << b.intValue();
+                case RSHIFT: return a >> b.intValue();
+                case URSHIFT: return a >>> b.intValue();
+                default: break;
+            }
+        }
+        return Operators.binary(operator, left, right);
     }
 
     @Override

@@ -108,6 +108,7 @@ public class ScriptClass implements java.lang.reflect.Type {
     public List<InitializerBlock> getInstanceInitializers() { return Collections.unmodifiableList(instanceInitializers); }
     public TypeDeclaration getAstNode() { return astNode; }
     public void initializeOnce(Runnable work) { state.initialize(qualifiedName, work); }
+    public boolean isInitialized() { return state.isReady(); }
     public ScriptClass getEnclosingClass() { return enclosingClass; }
 
     public List<TypeParameter> getTypeParameters() { return Collections.unmodifiableList(typeParameters); }

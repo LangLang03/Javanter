@@ -38,6 +38,7 @@ public final class Environment {
     public ExecutionContext context() { return context; }
     public Environment push() { return new Environment(this, context); }
 
+
     private Variable local(String name) {
         if (single != null) return single.name.equals(name) ? single : null;
         return variables == null ? null : variables.get(name);
@@ -98,7 +99,7 @@ public final class Environment {
     }
 
     public void defineVariable(String name, Object value, String type, boolean readOnly) {
-        define(name, value, new Variable.Coercion(type), readOnly);
+        define(name, value, Variable.Coercion.of(type), readOnly);
     }
 
     public void define(String name, Object value, UnaryOperator<Object> converter, boolean readOnly) {

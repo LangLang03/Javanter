@@ -19,7 +19,7 @@ record ClassInitializer(Interpreter engine) {
             .thenComparingInt(step -> step.node().getToken() == null ? 0 : step.node().getColumn());
 
     void initializeClass(ScriptClass type) {
-        if (type == null) return;
+        if (type == null || type.isInitialized()) return;
         type.initializeOnce(() -> {
             // A parent initializer may recursively observe the subclass before its body runs.
             for (var field : type.getFields().values()) {

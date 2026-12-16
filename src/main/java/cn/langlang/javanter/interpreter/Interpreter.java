@@ -99,14 +99,24 @@ public final class Interpreter implements ExecutionEngine {
 
     @Override
     public <T> T inScope(Environment scope, Supplier<T> work) {
-        Environment previous = active.get();
-        active.set(Objects.requireNonNull(scope));
+        Environment previous = enterScope(scope);
         try {
             return work.get();
         } finally {
-            if (previous == null) active.remove();
-            else active.set(previous);
+            exitScope(previous);
         }
+    }
+
+    /** Switch the active scope without allocating a capturing lambda on the call path. */
+    Environment enterScope(Environment scope) {
+        Environment previous = active.get();
+        active.set(Objects.requireNonNull(scope));
+        return previous;
+    }
+
+    void exitScope(Environment previous) {
+        if (previous == null) active.remove();
+        else active.set(previous);
     }
 
     Environment scopeOf(ScriptClass owner) {
@@ -163,6 +173,11 @@ public final class Interpreter implements ExecutionEngine {
     @Override
     public Object invokeMethod(Object target, ScriptMethod method, List<Object> args) {
         return calls.invoke(target, method, args == null ? Collections.emptyList() : args, 0);
+    }
+
+    /** Single-argument script call without a temporary argument list. */
+    public Object invokeMethod(Object target, ScriptMethod method, Object arg) {
+        return calls.invokeUnary(target, method, arg);
     }
 
     @Override

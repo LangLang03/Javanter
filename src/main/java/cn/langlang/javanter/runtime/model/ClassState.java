@@ -13,6 +13,8 @@ final class ClassState {
     private Thread owner;
     private Throwable failure;
 
+    boolean isReady() { return phase == Phase.READY; }
+
     void initialize(String name, Runnable initializer) {
         if (phase == Phase.READY) return;
         synchronized (this) {

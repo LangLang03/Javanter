@@ -12,12 +12,18 @@ import static java.lang.reflect.Modifier.*;
 
 /** Project declarations plus a bounded, loader-sensitive cache of unbound host signatures. */
 public final class Symbols {
-    public enum Kind { CLASS, INTERFACE, ENUM, ENUM_MEMBER, FIELD, CONSTANT, METHOD, VARIABLE, PACKAGE, KEYWORD }
+    public enum Kind { CLASS, INTERFACE, ENUM, ANNOTATION, ENUM_MEMBER, FIELD, CONSTANT, METHOD, VARIABLE, TYPE_PARAMETER, PACKAGE, KEYWORD }
     record Member(String name, Kind kind, TypeRef type, List<TypeRef> params, boolean varargs, int flags,
-                  Map<String,List<TypeRef>> bounds, String owner, Token token, java.lang.reflect.Method hostMethod) {
+                  Map<String,List<TypeRef>> bounds, String owner, Token token,
+                  java.lang.reflect.Method hostMethod, String javadoc) {
         Member(String name, Kind kind, TypeRef type, List<TypeRef> params, boolean varargs, int flags,
                Map<String,List<TypeRef>> bounds, String owner, Token token) {
-            this(name,kind,type,params,varargs,flags,bounds,owner,token,null);
+            this(name,kind,type,params,varargs,flags,bounds,owner,token,null,null);
+        }
+        Member(String name, Kind kind, TypeRef type, List<TypeRef> params, boolean varargs, int flags,
+               Map<String,List<TypeRef>> bounds, String owner, Token token,
+               java.lang.reflect.Method hostMethod) {
+            this(name,kind,type,params,varargs,flags,bounds,owner,token,hostMethod,null);
         }
         boolean isMethod() { return kind == METHOD; }
         int arity() { return params.size(); }
@@ -36,13 +42,15 @@ public final class Symbols {
             bounds.keySet().forEach(values::remove);
             var limits = new LinkedHashMap<String,List<TypeRef>>();
             bounds.forEach((k,v) -> limits.put(k,map(v,b -> b.substitute(values))));
-            return new Member(name,kind,type.substitute(values),map(params,p -> p.substitute(values)),varargs,flags,limits,owner,token,hostMethod);
+            return new Member(name,kind,type.substitute(values),map(params,p -> p.substitute(values)),varargs,
+                    flags,limits,owner,token,hostMethod,javadoc);
         }
     }
     record Decl(String file, SourceTypes names, String qualified, TypeDeclaration type) {
         Kind kind() {
+            if (type instanceof AnnotationDeclaration) return Kind.ANNOTATION;
             if (type instanceof EnumDeclaration) return ENUM;
-            return type instanceof InterfaceDeclaration || type instanceof AnnotationDeclaration ? Kind.INTERFACE : CLASS;
+            return type instanceof InterfaceDeclaration ? Kind.INTERFACE : CLASS;
         }
     }
     private final Map<String,Decl> types = new LinkedHashMap<>();
@@ -61,14 +69,18 @@ public final class Symbols {
     }
     Decl find(String name) { return types.get(name); }
     static Kind kind(int flags) {
+        if ((flags & 0x2000) != 0) return Kind.ANNOTATION;
         if (isInterface(flags)) return Kind.INTERFACE;
         return (flags & 0x4000) != 0 ? ENUM : CLASS;
     }
     static String simple(String name) { return name.substring(Math.max(name.lastIndexOf('.'),name.lastIndexOf('$'))+1); }
     static Member value(String name,Kind kind,TypeRef type,int flags,String owner,Token token) {
+        return value(name,kind,type,flags,owner,token,null);
+    }
+    static Member value(String name,Kind kind,TypeRef type,int flags,String owner,Token token,String javadoc) {
         if (kind == FIELD && isStatic(flags) && isFinal(flags) && type.dimensions()==0 &&
                 (type.name().equals("java.lang.String") || TypeEngine.primitive(type.name()))) kind = CONSTANT;
-        return new Member(name,kind,type,Collections.emptyList(),false,flags,Collections.emptyMap(),owner,token);
+        return new Member(name,kind,type,Collections.emptyList(),false,flags,Collections.emptyMap(),owner,token,null,javadoc);
     }
     static List<Member> declared(Decl decl, Function<String,TypeRef> lookup) {
         var result = new ArrayList<Member>();
@@ -82,13 +94,15 @@ public final class Symbols {
             fields = r.getStaticFields(); methods = r.getMethods();
             for (var c : r.getComponents()) {
                 var t = source(c.getType(),lookup);
-                result.add(value(c.getName(),FIELD,t,PRIVATE | FINAL,owner,null));
-                result.add(value(c.getName(),METHOD,t,PUBLIC,owner,null));
+                result.add(value(c.getName(),FIELD,t,PRIVATE | FINAL,owner,null,c.getJavadoc()));
+                result.add(new Member(c.getName(),METHOD,t,Collections.emptyList(),false,PUBLIC,
+                        Collections.emptyMap(),owner,null,null,c.getJavadoc()));
             }
         }
         if (node instanceof EnumDeclaration e) {
             fields = e.getFields(); methods = e.getMethods();
-            for (var c : e.getConstants()) result.add(value(c.getName(),ENUM_MEMBER,of(owner),PUBLIC | STATIC,owner,c.getToken()));
+            for (var c : e.getConstants())
+                result.add(value(c.getName(),ENUM_MEMBER,of(owner),PUBLIC | STATIC,owner,c.getToken(),c.getJavadoc()));
             result.add(value("values",METHOD,of(owner).array(1),PUBLIC | STATIC,owner,null));
             result.add(new Member("valueOf",METHOD,of(owner),Collections.singletonList(of("java.lang.String")),false,
                     PUBLIC | STATIC,Collections.emptyMap(),owner,null));
@@ -96,7 +110,7 @@ public final class Symbols {
         for (var f : fields) {
             int flags = f.getModifiers();
             if (node instanceof InterfaceDeclaration) flags |= PUBLIC | STATIC | FINAL;
-            result.add(value(f.getName(),FIELD,source(f.getType(),lookup),flags,owner,f.getToken()));
+            result.add(value(f.getName(),FIELD,source(f.getType(),lookup),flags,owner,f.getToken(),f.getJavadoc()));
         }
         for (var m : methods) {
             int flags = m.getModifiers();
@@ -106,13 +120,13 @@ public final class Symbols {
             Function<String,TypeRef> resolve = key -> bounds.containsKey(key) ? variable(key) : lookup.apply(key);
             for (var t : m.getTypeParameters()) bounds.put(t.getName(),map(t.getBounds(),b -> source(b,resolve)));
             result.add(new Member(m.getName(),METHOD,source(m.getReturnType(),resolve),
-                    map(m.getParameters(),p -> source(p.getType(),resolve).array(p.isVarArgs()?1:0)),m.isVarArgs(),flags,bounds,owner,m.getToken()));
+                    map(m.getParameters(),p -> source(p.getType(),resolve).array(p.isVarArgs()?1:0)),m.isVarArgs(),flags,bounds,owner,m.getToken(),null,m.getJavadoc()));
         }
         for (var child : SourceTypes.nested(node)) {
             String name = owner+"."+child.getName();
             int flags = child.getModifiers() | STATIC;
             if (node instanceof InterfaceDeclaration) flags |= PUBLIC;
-            result.add(value(child.getName(),new Decl(decl.file,decl.names,name,child).kind(),of(name),flags,owner,null));
+            result.add(value(child.getName(),new Decl(decl.file,decl.names,name,child).kind(),of(name),flags,owner,null,child.getJavadoc()));
         }
         return result;
     }

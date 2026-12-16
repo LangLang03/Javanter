@@ -59,9 +59,10 @@ public abstract class AnalyzerState extends AbstractASTVisitor<Void> {
         TypeInfo previous = currentClass;
         currentClass = info;
         for (Type parent : SourceTypes.parents(info.declaration)) {
+            checkType(parent);
             var base = scriptType(parent.getName());
             if (base == null) {
-                checkType(parent);
+                // A host parent; checkType already reported unresolved names.
             } else if (reaches(base, info, new HashSet<>())) {
                 addError(parent, CYCLIC_INHERITANCE, "Cyclic inheritance: " + info.name);
             } else {

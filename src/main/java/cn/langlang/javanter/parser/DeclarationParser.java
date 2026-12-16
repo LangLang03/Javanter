@@ -32,10 +32,13 @@ public class DeclarationParser {
     }
     
     public TypeDeclaration parseTypeDeclaration() {
+        String javadoc = reader.takeDoc();
         List<Annotation> annotations = modifierAndAnnotationParser.parseAnnotations();
         int modifiers = modifierAndAnnotationParser.parseModifiers();
         
-        return parseTypeDeclarationWithModifiers(annotations, modifiers);
+        TypeDeclaration declaration = parseTypeDeclarationWithModifiers(annotations, modifiers);
+        if (javadoc != null) declaration.setJavadoc(javadoc);
+        return declaration;
     }
     
     public TypeDeclaration parseTypeDeclarationWithModifiers(List<Annotation> annotations, int modifiers) {
@@ -112,6 +115,13 @@ public class DeclarationParser {
     }
     
     public ASTNode parseClassMember(String className) {
+        String javadoc = reader.takeDoc();
+        ASTNode member = parseClassMemberBody(className);
+        if (javadoc != null) member.setJavadoc(javadoc);
+        return member;
+    }
+
+    private ASTNode parseClassMemberBody(String className) {
         List<Annotation> annotations = modifierAndAnnotationParser.parseAnnotations();
         
         if (reader.match(TokenType.LBRACE)) {
@@ -309,6 +319,13 @@ public class DeclarationParser {
     }
     
     public ASTNode parseInterfaceMember() {
+        String javadoc = reader.takeDoc();
+        ASTNode member = parseInterfaceMemberBody();
+        if (javadoc != null) member.setJavadoc(javadoc);
+        return member;
+    }
+
+    private ASTNode parseInterfaceMemberBody() {
         List<Annotation> annotations = modifierAndAnnotationParser.parseAnnotations();
         int modifiers = modifierAndAnnotationParser.parseModifiers();
         
@@ -392,6 +409,7 @@ public class DeclarationParser {
     }
     
     public EnumConstant parseEnumConstant() {
+        String javadoc = reader.takeDoc();
         List<Annotation> annotations = modifierAndAnnotationParser.parseAnnotations();
         Token token = reader.peek();
         String name = reader.consume(TokenType.IDENTIFIER, "Expected enum constant name").getLexeme();
@@ -409,7 +427,9 @@ public class DeclarationParser {
             anonymousClass = parseAnonymousClass(name);
         }
         
-        return new EnumConstant(token, name, arguments, anonymousClass, annotations);
+        var constant = new EnumConstant(token, name, arguments, anonymousClass, annotations);
+        if (javadoc != null) constant.setJavadoc(javadoc);
+        return constant;
     }
     
     public ClassDeclaration parseAnonymousClass(String name) {
@@ -461,6 +481,7 @@ public class DeclarationParser {
     }
     
     public AnnotationDeclaration.AnnotationElement parseAnnotationElement() {
+        String javadoc = reader.takeDoc();
         List<Annotation> annotations = modifierAndAnnotationParser.parseAnnotations();
         int modifiers = modifierAndAnnotationParser.parseModifiers();
         
@@ -477,7 +498,9 @@ public class DeclarationParser {
         
         reader.consume(TokenType.SEMICOLON, "Expected ';' after annotation element");
         
-        return new AnnotationDeclaration.AnnotationElement(reader.previous(), name, type, defaultValue);
+        var element = new AnnotationDeclaration.AnnotationElement(reader.previous(), name, type, defaultValue);
+        if (javadoc != null) element.setJavadoc(javadoc);
+        return element;
     }
     
     public RecordDeclaration parseRecordDeclaration(List<Annotation> annotations, int modifiers) {
@@ -536,6 +559,7 @@ public class DeclarationParser {
     }
     
     private RecordDeclaration.RecordComponent parseRecordComponent() {
+        String javadoc = reader.takeDoc();
         List<Annotation> annotations = modifierAndAnnotationParser.parseAnnotations();
         Type type = typeParser.parseType();
         boolean varArgs = reader.match(TokenType.ELLIPSIS);
@@ -545,12 +569,22 @@ public class DeclarationParser {
         }
         List<Annotation> componentAnnotations = modifierAndAnnotationParser.parseAnnotations();
         String name = reader.consume(TokenType.IDENTIFIER, "Expected component name").getLexeme();
-        return new RecordDeclaration.RecordComponent(annotations, type, name,
+        var component = new RecordDeclaration.RecordComponent(annotations, type, name,
                 componentAnnotations, varArgs);
+        if (javadoc != null) component.setJavadoc(javadoc);
+        return component;
     }
     
     private ASTNode parseRecordMember(String recordName,
                                       List<RecordDeclaration.RecordComponent> components) {
+        String javadoc = reader.takeDoc();
+        ASTNode member = parseRecordMemberBody(recordName, components);
+        if (javadoc != null) member.setJavadoc(javadoc);
+        return member;
+    }
+
+    private ASTNode parseRecordMemberBody(String recordName,
+                                          List<RecordDeclaration.RecordComponent> components) {
         List<Annotation> annotations = modifierAndAnnotationParser.parseAnnotations();
         int modifiers = modifierAndAnnotationParser.parseModifiers();
 

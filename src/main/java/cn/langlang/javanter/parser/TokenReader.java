@@ -19,6 +19,10 @@ public class TokenReader {
     public Token previous() {
         return tokens.get(current - 1);
     }
+    /** Returns the javadoc attached to the next token; recovery may parse the list again. */
+    public String takeDoc() {
+        return peek().getJavadoc();
+    }
     
     public Token advance() {
         if (!isAtEnd()) current++;

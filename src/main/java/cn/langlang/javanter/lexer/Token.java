@@ -6,6 +6,8 @@ public class Token {
     private final Object literal;
     private final int line;
     private final int column;
+    /** Raw javadoc comment immediately preceding this token, if any. */
+    private String javadoc;
     
     public Token(TokenType type, String lexeme, Object literal, int line, int column) {
         this.type = type;
@@ -20,6 +22,8 @@ public class Token {
     public Object getLiteral() { return literal; }
     public int getLine() { return line; }
     public int getColumn() { return column; }
+    public String getJavadoc() { return javadoc; }
+    public void setJavadoc(String javadoc) { this.javadoc = javadoc; }
     
     @Override
     public String toString() {

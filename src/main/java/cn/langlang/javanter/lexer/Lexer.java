@@ -52,6 +52,8 @@ public class Lexer {
     int startLine = 1;
     int startColumn = 1;
     private final StringLiteralScanner stringLiteralScanner;
+    /** Javadoc comment waiting for the next real token; never emitted as a token. */
+    private String pendingJavadoc;
     
     private static final Map<String, TokenType> keywords;
 
@@ -241,7 +243,10 @@ public class Lexer {
                 if (match('/')) {
                     while (peek() != '\n' && !isAtEnd()) advance();
                 } else if (match('*')) {
+                    boolean doc = peek() == '*' && peekNext() != '/';
+                    int commentStart = start;
                     scanBlockComment();
+                    if (doc) pendingJavadoc = source.substring(commentStart,current);
                 } else if (match('=')) {
                     addToken(TokenType.SLASH_ASSIGN);
                 } else {
@@ -586,7 +591,12 @@ public class Lexer {
     
     void addToken(TokenType type, Object literal) {
         String lexeme = source.substring(start, current);
-        tokens.add(new Token(type, lexeme, literal, startLine, startColumn));
+        var token = new Token(type, lexeme, literal, startLine, startColumn);
+        if (pendingJavadoc != null) {
+            token.setJavadoc(pendingJavadoc);
+            pendingJavadoc = null;
+        }
+        tokens.add(token);
     }
 
     LexerException error(String message) { return new LexerException(message, startLine, startColumn); }

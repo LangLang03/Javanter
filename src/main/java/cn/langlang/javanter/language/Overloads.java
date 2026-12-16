@@ -28,12 +28,12 @@ final class Overloads {
         int i = Math.max(PRIMITIVES.indexOf(unbox(a).name()),PRIMITIVES.indexOf(unbox(b).name()));
         return i<0 ? UNKNOWN : of(PRIMITIVES.get(Math.max(3,i)));
     }
-    private static boolean widens(String from,String to) {
+    static boolean widens(String from,String to) {
         if (from.equals(to)) return true;
         int a = PRIMITIVES.indexOf(from), b = PRIMITIVES.indexOf(to);
         return a>=0 && b>a && b!=2 && b<7;
     }
-    private boolean accepts(TypeRef param, TypeRef arg, boolean loose) {
+    boolean accepts(TypeRef param, TypeRef arg, boolean loose) {
         if (arg.unknown() || param.unknown() || param.equals(arg)) return true;
         if (arg.equals(NULL)) return param.dimensions()>0 || !primitive(param.name());
         if (param.variance()==Variance.SUPER) return accepts(param.variant(Variance.EXACT),arg,loose);
@@ -109,6 +109,19 @@ final class Overloads {
             if (!env.isEmpty()) return t.with(map(variables,v->env.getOrDefault(v,OBJECT)));
         }
         return t;
+    }
+    /** Any candidate in any invocation phase, used to keep ambiguity separate from mismatch. */
+    boolean anyViable(List<Member> methods,TypeEngine.Target target,MethodInvocationExpression call) {
+        var args = map(call.getArguments(),engine::expression);
+        for (int phase=0;phase<3;phase++) {
+            for (var method : methods) {
+                if (!method.isMethod() || !method.name().equals(call.getMethodName())) continue;
+                if (target!=null && target.staticOnly()!=isStatic(method.flags())) continue;
+                if (phase==2 ? !method.varargs() || args.size()<method.arity()-1 : args.size()!=method.arity()) continue;
+                if (match(method,args,call,phase)!=null) return true;
+            }
+        }
+        return false;
     }
     Match select(List<Member> methods, TypeEngine.Target target,MethodInvocationExpression call) {
         var args = map(call.getArguments(),engine::expression);

@@ -24,6 +24,8 @@ public class StaticAnalyzer extends AnalyzerState {
     private record Scope(Map<String, Type> variables, Map<String, TypeInfo> types) {}
     private TypeInfo switchEnum;
     private Expression constructorStart;
+    private Type currentReturnType;
+    private final Set<String> classTypeParameters = new HashSet<>();
 
     private final CompilationUnit unit;
     private final Symbols symbols;
@@ -105,16 +107,35 @@ public class StaticAnalyzer extends AnalyzerState {
     void visitType(TypeDeclaration type) {
         var previous = currentClass;
         var previousParameters = new HashSet<>(typeParameters);
+        var previousClassParameters = new HashSet<>(classTypeParameters);
         var previousMethod = currentMethod;
         currentClass = declarations.get(type);
         currentMethod = null;
-        type.getTypeParameters().forEach(p -> typeParameters.add(p.getName()));
+        type.getTypeParameters().forEach(p -> {
+            typeParameters.add(p.getName());
+            classTypeParameters.add(p.getName());
+        });
+        type.getTypeParameters().forEach(p -> p.getBounds().forEach(this::checkType));
         type.accept(this);
         SourceTypes.nested(type).forEach(this::visitType);
         typeParameters.clear();
         typeParameters.addAll(previousParameters);
+        classTypeParameters.clear();
+        classTypeParameters.addAll(previousClassParameters);
         currentMethod = previousMethod;
         currentClass = previous;
+    }
+
+    /** Validates generic type arguments in addition to the analyzer's basic name checks. */
+    @Override
+    void checkType(Type type) {
+        super.checkType(type);
+        if (type == null) return;
+        if (inStaticContext && classTypeParameters.contains(type.getName()))
+            addError(type, STATIC_CONTEXT, "Cannot use type parameter '" + type.getName() + "' from static context");
+        if (type.getTypeArguments().isEmpty()) return;
+        var problem = types().typeArgumentProblem(type);
+        if (problem != null) addError(type, INCOMPATIBLE_TYPE, problem);
     }
 
     @Override
@@ -174,6 +195,10 @@ public class StaticAnalyzer extends AnalyzerState {
                 || currentClass.declaration instanceof InterfaceDeclaration;
         checkType(node.getType());
         initializer(node.getType(), node.getInitializer());
+        if (node.getInitializer() != null) {
+            var problem = types().assignmentProblem(node.getType(), node.getInitializer());
+            if (problem != null) addError(node.getInitializer(), INCOMPATIBLE_TYPE, problem);
+        }
         inStaticContext = previous;
         return null;
     }
@@ -216,9 +241,14 @@ public class StaticAnalyzer extends AnalyzerState {
         boolean previousStatic = inStaticContext;
         var previousVars = scope();
         var previousTypes = new HashSet<>(typeParameters);
+        var previousReturnType = currentReturnType;
         currentMethod = name;
         inStaticContext = isStatic;
-        generics.forEach(p -> typeParameters.add(p.getName()));
+        generics.forEach(p -> {
+            typeParameters.add(p.getName());
+            p.getBounds().forEach(this::checkType);
+        });
+        currentReturnType = result;
         checkType(result);
         for (var param : parameters) {
             checkType(param.getType());
@@ -228,6 +258,7 @@ public class StaticAnalyzer extends AnalyzerState {
         restoreScope(previousVars);
         typeParameters.clear();
         typeParameters.addAll(previousTypes);
+        currentReturnType = previousReturnType;
         currentMethod = previousMethod;
         inStaticContext = previousStatic;
     }
@@ -266,6 +297,10 @@ public class StaticAnalyzer extends AnalyzerState {
             if (type!=null && "var".equals(type.getName()) && declarator.getInitializer()!=null) {
                 Type inferred = types().inferred(declarator.getInitializer());
                 if (inferred!=null) declared = inferred;
+            }
+            if (declarator.getInitializer() != null) {
+                var problem = types().assignmentProblem(declared, declarator.getInitializer());
+                if (problem != null) addError(declarator.getInitializer(), INCOMPATIBLE_TYPE, problem);
             }
             define(declarator.getName(), declared,declarator.getToken());
         }
@@ -390,6 +425,12 @@ public class StaticAnalyzer extends AnalyzerState {
             else checkHostMethod(node, target == null ? null : hostType(target));
         }
         node.getArguments().forEach(arg -> arg.accept(this));
+        var typeProblem = types().methodTypeArgumentProblem(node);
+        if (typeProblem != null) addError(node, INCOMPATIBLE_TYPE, typeProblem);
+        else {
+            var callProblem = types().callProblem(node);
+            if (callProblem != null) addError(node, INCOMPATIBLE_TYPE, callProblem);
+        }
         return null;
     }
 
@@ -433,6 +474,10 @@ public class StaticAnalyzer extends AnalyzerState {
         Type type = node.getOperator() == TokenType.ASSIGN && node.getTarget() instanceof IdentifierExpression id
                 ? definedVariables.get(id.getName()) : null;
         initializer(type, node.getValue());
+        if (node.getOperator() == TokenType.ASSIGN) {
+            var problem = types().assignmentProblem(node.getTarget(), node.getValue());
+            if (problem != null) addError(node, INCOMPATIBLE_TYPE, problem);
+        }
         return null;
     }
 
@@ -448,6 +493,8 @@ public class StaticAnalyzer extends AnalyzerState {
     public Void visitNewObjectExpression(NewObjectExpression node) {
         if (!catchesLookupFailure) checkType(node.getType());
         node.getArguments().forEach(arg -> arg.accept(this));
+        var problem = types().constructorProblem(node);
+        if (problem != null) addError(node, INCOMPATIBLE_TYPE, problem);
         var body = node.getAnonymousClassBody();
         if (body != null) {
             var previous = currentClass;
@@ -477,6 +524,8 @@ public class StaticAnalyzer extends AnalyzerState {
             addError(node, INCOMPATIBLE_TYPE, "'instanceof' is not allowed with a primitive type");
         } else {
             checkType(type);
+            if (type != null && !type.getTypeArguments().isEmpty())
+                addError(node, INCOMPATIBLE_TYPE, "'instanceof' is not allowed with a parameterized type");
         }
         if (node.getPatternVariable() != null) {
             definedVariables.put(node.getPatternVariable(), type);
@@ -487,6 +536,9 @@ public class StaticAnalyzer extends AnalyzerState {
     @Override
     public Void visitNewArrayExpression(NewArrayExpression node) {
         checkType(node.getElementType());
+        Type element = node.getElementType();
+        if (element != null && (!element.getTypeArguments().isEmpty() || typeParameters.contains(element.getName())))
+            addError(node, INCOMPATIBLE_TYPE, "Generic array creation is not allowed");
         for (Expression dim : node.getDimensions()) {
             if (dim != null) dim.accept(this);
         }
@@ -735,6 +787,8 @@ public class StaticAnalyzer extends AnalyzerState {
     public Void visitReturnStatement(ReturnStatement node) {
         if (node.getExpression() != null) {
             node.getExpression().accept(this);
+            var problem = types().assignmentProblem(currentReturnType, node.getExpression());
+            if (problem != null) addError(node.getExpression(), INCOMPATIBLE_TYPE, problem);
         }
         return null;
     }
@@ -751,7 +805,15 @@ public class StaticAnalyzer extends AnalyzerState {
         for (var resource : node.getResources()) {
             checkType(resource.getType());
             resource.getExpression().accept(this);
-            if (resource.getName() != null) definedVariables.put(resource.getName(), resource.getType());
+            if (resource.getName() != null) {
+                var declared = resource.getType();
+                // `try (var r = ...)` infers the resource type like a local `var`.
+                if (declared != null && "var".equals(declared.getName()) && resource.getExpression() != null) {
+                    var inferred = types().inferred(resource.getExpression());
+                    if (inferred != null) declared = inferred;
+                }
+                definedVariables.put(resource.getName(), declared);
+            }
         }
         // Scripts can intentionally probe construction and overload resolution in a try block.
         boolean previousCatch = catchesLookupFailure;

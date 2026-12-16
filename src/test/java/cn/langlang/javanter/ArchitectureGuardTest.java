@@ -49,6 +49,23 @@ class ArchitectureGuardTest {
     }
 
     @Test
+    void jdkCompilerApisStayInTheOptionalAdapter() throws IOException {
+        // Android has no jdk.compiler module, so only the optional jdk package may
+        // touch javac. The core must build and run without those dependencies.
+        var violations = new ArrayList<String>();
+        for (var file : sources()) {
+            if (file.getNameCount() == 1) continue; // CLI adapter
+            if (file.getName(0).toString().equals("jdk")) continue;
+            var text = Files.readString(ROOT.resolve(file));
+            for (var dependency : List.of("com.sun.", "javax.tools.", "javax.lang.model.",
+                    "cn.langlang.javanter.jdk.")) {
+                if (text.contains(dependency)) violations.add(file + " -> " + dependency);
+            }
+        }
+        assertTrue(violations.isEmpty(), violations.toString());
+    }
+
+    @Test
     void everyExecutableNodeHasAnExplicitVisitor() throws ReflectiveOperationException {
         for (var visit : ASTVisitor.class.getDeclaredMethods()) {
             Class<?> node = visit.getParameterTypes()[0];

@@ -114,7 +114,40 @@ public final class LanguageService {
         return JavaCompletion.complete(buffer,caret,file,symbols,index,doc==null?null:doc.cache);
     }
     public List<JavaCompletion.Choice> complete(String file,int caret) {
-        return complete(file,text(file),caret,ClassIndex.EMPTY);
+        return complete(file,text(file),caret,ClassIndex.standard());
+    }
+    /** Method or constructor overloads at the caret's call site. */
+    public Optional<SignatureHelp> signatures(String file,int caret) {
+        var doc = documents.get(file);
+        if (doc == null) throw new IllegalArgumentException("Unknown file: "+file);
+        try {
+            var site = CompletionSite.at(doc.text,caret,symbols,file,doc.cache);
+            if (site == null || site.argument() < 0 || Thread.currentThread().isInterrupted())
+                return Optional.empty();
+            var engine = site.engine(symbols,file);
+            var signatures = new ArrayList<SignatureHelp.Signature>();
+            String name;
+            if (site.call() != null) {
+                name = site.call().getMethodName();
+                for (var member : engine.callable(site.call())) {
+                    if (!engine.acceptsPrefix(member,site.call(),site.argument())) continue;
+                    signatures.add(new SignatureHelp.Signature(member.label(),member.type().display(true),
+                            member.owner(),member.javadoc()));
+                }
+            } else if (site.creation() != null) {
+                var type = site.creation().getType();
+                if (type == null) return Optional.empty();
+                name = type.getName();
+                for (var label : engine.constructorLabels(type,site.argument()))
+                    signatures.add(new SignatureHelp.Signature(label,name,name,null));
+            } else {
+                return Optional.empty();
+            }
+            return signatures.isEmpty() ? Optional.empty()
+                    : Optional.of(new SignatureHelp(name,signatures,site.argument()));
+        } catch (StackOverflowError tooDeep) {
+            return Optional.empty();
+        }
     }
     public Map<String,String> sources() {
         var result = new LinkedHashMap<String,String>();

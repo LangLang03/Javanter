@@ -2,6 +2,8 @@ package cn.langlang.javanter;
 
 import cn.langlang.javanter.api.*;
 import cn.langlang.javanter.language.*;
+import cn.langlang.javanter.lexer.Lexer;
+import cn.langlang.javanter.parser.Parser;
 import cn.langlang.javanter.debug.Debugger;
 import static cn.langlang.javanter.debug.Debugger.Command.*;
 import org.junit.jupiter.api.Test;
@@ -14,6 +16,18 @@ class LanguageTest {
     private static void receiver(String type,String code) {
         var file = project(code.replace("|",""));
         assertEquals(type,file.receiverType(MAIN,code.indexOf('|')).orElse(""),code);
+    }
+    private static List<String> completion(String codeWithCaret) {
+        int caret = codeWithCaret.indexOf('|');
+        String code = codeWithCaret.replace("|","");
+        return project(code).complete(MAIN,code,caret,ClassIndex.EMPTY).stream()
+                .map(JavaCompletion.Choice::label).toList();
+    }
+    private static JavaCompletion.Choice choice(String codeWithCaret,String label) {
+        int caret = codeWithCaret.indexOf('|');
+        String code = codeWithCaret.replace("|","");
+        return project(code).complete(MAIN,code,caret,ClassIndex.EMPTY).stream()
+                .filter(c -> c.label().equals(label)).findFirst().orElseThrow();
     }
     @Test void hostAndProjectDefinitions() throws Exception {
         String code = "import java.util.List; class Example { String a; void run(List<String> words){ "
@@ -106,6 +120,127 @@ class LanguageTest {
         String text = "class X { void run(String 名字){ System.out.println(名字.tr";
         assertTrue(service.complete(MAIN,text,text.length(),ClassIndex.EMPTY).stream().anyMatch(c->c.label().equals("trim()")));
         assertEquals(List.of("A"),new JavaSession().entryPoints(List.of(new Source("A.java","class A {static void main(String[] a){}}"))));
+    }
+    @Test void switchScopesReachTheCursor() {
+        // Case scopes are popped while the cursor search unwinds; the query must use the snapshot.
+        receiver("java.lang.String","class Main { void f(Object o) { switch(o){ case String s -> s.| } } }");
+        receiver("java.lang.String","class Main { void f(Object o) { switch(o){ default -> { var t=\"\"; t.| } } } }");
+        receiver("java.lang.String","class Main { void f(Object o) { switch(o){ case Integer i when i > 0 -> i.toString().| default -> {} } } }");
+        receiver("java.lang.String","class Main { String f(Object o) { return switch(o){ case String s -> s.| default -> \"\"; }; } }");
+        String code = "class Main { void f(Object o) { switch(o){ case String s -> s.| } } }";
+        var service = project(code.replace("|",""));
+        assertTrue(service.complete(MAIN,code.replace("|",""),code.indexOf('|'),ClassIndex.EMPTY)
+                .stream().anyMatch(c->c.label().equals("trim()")));
+    }
+    @Test void inferredScopesReachTheCursor() {
+        receiver("java.io.StringReader","class Main { void f() throws Exception { try (var r = new java.io.StringReader(\"x\")) { r.| } } }");
+        receiver("java.lang.String","class Main { void f(java.util.List<String> xs) { xs.forEach((var x) -> x.|); } }");
+        receiver("java.lang.String","class Main { void f(int k) { var x = switch(k){ default -> \"s\"; }; x.| } }");
+        receiver("java.lang.String","class Main { void f(int k) { var x = switch(k){ case 1 -> \"a\"; default -> \"b\"; }; x.| } }");
+        receiver("java.lang.String","class Main { void f(int k) { var x = switch(k){ case 1: yield \"a\"; default: yield \"b\"; }; x.| } }");
+    }
+    @Test void bareCompletionReachesEveryPosition() {
+        assertTrue(completion("class A { void f(){ String s=\"\"; String t = |; } }").contains("s"));
+        assertTrue(completion("class A { void f(){ int name=1; g(|); } void g(int a){} }").contains("name"));
+        assertTrue(completion("class A { void f(){ Object o = new |; } }").contains("StringBuilder"));
+        assertTrue(completion("class A { void f(){ try {} catch (|) {} } }").contains("Exception"));
+        assertTrue(completion("class A { @| void f(){} }").contains("Override"));
+        assertTrue(completion("class A { enum E{A,B} void f(E e){ switch(e){ case | } } }").containsAll(List.of("A","B")));
+        assertTrue(completion("class A { enum E{A,B} void f(E e){ switch(e){ case A -> {} case | } } }")
+                .containsAll(List.of("A","B")));
+        assertTrue(completion("class A { void f(Object o){ switch(o){ case | } } }").contains("String"));
+        var constants = completion("class A { enum E{A,B} void f(E e){ switch(e){ case E.| } } }");
+        assertTrue(constants.containsAll(List.of("A","B")));
+        assertFalse(constants.contains("values()"));
+        assertTrue(completion("class A implements | { }").contains("List"));
+        var throwsTypes = completion("class A { void f() throws | {} }");
+        assertTrue(throwsTypes.contains("IOException"));
+        assertFalse(throwsTypes.contains("String"));
+    }
+    @Test void standardCatalogFeedsBareCompletion() {
+        String optional = "class A { void f(){ Opt } }";
+        assertTrue(project(optional).complete(MAIN,optional.indexOf("Opt")+3).stream()
+                .anyMatch(c -> c.label().equals("Optional")));
+        String date = "class A { void f(){ LocalDa } }";
+        assertTrue(project(date).complete(MAIN,date.indexOf("LocalDa")+7).stream()
+                .anyMatch(c -> c.label().equals("LocalDate")));
+        String code = "import java.util.; class A {}";
+        assertTrue(project(code).complete(MAIN,code,code.indexOf("java.util.")+"java.util.".length(),ClassIndex.EMPTY)
+                .stream().anyMatch(c -> c.label().equals("List")));
+        var built = ClassIndex.builder().add(java.util.List.class).build();
+        String list = "class A { void f(){ Lis } }";
+        assertTrue(project(list).complete(MAIN,list,list.indexOf("Lis")+3,built).stream()
+                .anyMatch(c -> c.label().equals("List")));
+    }
+    @Test void signatureHelpCoversMethodsAndConstructors() {
+        String call = "class A { void f(){ foo(); } void foo(int a){} void foo(String s,int b){} }";
+        var help = project(call).signatures(MAIN,call.indexOf("foo(")+4).orElseThrow();
+        assertEquals("foo",help.name());
+        assertEquals(0,help.active());
+        assertEquals(List.of("foo(int)","foo(String, int)"),
+                help.signatures().stream().map(SignatureHelp.Signature::label).toList());
+        String second = "class A { void f(){ foo(1, ); } void foo(int a,int b){} }";
+        var secondHelp = project(second).signatures(MAIN,second.indexOf(");")).orElseThrow();
+        assertEquals(1,secondHelp.active());
+        assertEquals(List.of("foo(int, int)"),
+                secondHelp.signatures().stream().map(SignatureHelp.Signature::label).toList());
+        String format = "class A { void f(){ String.format(, 1); } }";
+        var formatHelp = project(format).signatures(MAIN,format.indexOf("(,")+1).orElseThrow();
+        assertTrue(formatHelp.signatures().stream().anyMatch(s -> s.label().startsWith("format(String")));
+        String created = "class A { void f(){ new StringBuilder(); } }";
+        var constructor = project(created).signatures(MAIN,created.indexOf("StringBuilder(")+"StringBuilder(".length())
+                .orElseThrow();
+        assertTrue(constructor.signatures().stream().anyMatch(s -> s.label().equals("StringBuilder()")));
+        String lambda = "class A { void f(java.util.List<String> xs){ xs.forEach(x -> x.trim().); } }";
+        assertTrue(project(lambda).signatures(MAIN,lambda.indexOf(".);")+1).isEmpty());
+        String broken = "class A { void f(){ int x = ; } }";
+        assertTrue(project(broken).signatures(MAIN,broken.indexOf("= ")+2).isEmpty());
+    }
+    @Test void completionMetadataAndFuzzyMatching() {
+        var year = choice("class A { void f(){ var d = new java.util.Date(); d.getY| } }","getYear()");
+        assertEquals("java.util.Date",year.owner());
+        assertEquals("public",year.visibility());
+        assertTrue(year.deprecated());
+        assertTrue(completion("class A { void f(){ String s=\"\"; s.trm| } }").contains("trim()"));
+        var ordered = completion("class A { void f(){ String s=\"\"; Object o=null; String t = |; } }");
+        assertEquals("s",ordered.get(0));
+        assertFalse(ordered.contains("o"));
+        assertTrue(completion("class A { void f(int a){ int x=1; if (a == |) {} } }").contains("x"));
+        var receiverInsideCall = completion("class A { void f(){ StringBuilder b=new StringBuilder(); g(b.|); } void g(String s){} }");
+        assertTrue(receiverInsideCall.contains("append(CharSequence)"));
+    }
+    @Test void anonymousClassKeepsItsOwnMembers() {
+        var labels = completion("class A { void f(){ Object o = new Object(){ void g(){} void h(){ this.| } }; } }");
+        assertTrue(labels.contains("g()"));
+        assertTrue(labels.contains("toString()"));
+    }
+    @Test void javadocIsRecordedButIgnoredAtRuntime() {
+        String code = """
+                /** Type doc. */
+                class Main {
+                    /** Field doc. */
+                    int value = 21;
+                    /** Doubles a value. */
+                    int twice(int v) { return v * 2; }
+                    int read() { return this.value; }
+                }
+                """;
+        var parsed = new Parser(new Lexer(code).scanTokens()).parseCompilationUnit();
+        var type = parsed.getTypeDeclarations().get(0);
+        assertTrue(type.getJavadoc().contains("Type doc."));
+        var cls = (cn.langlang.javanter.ast.declaration.ClassDeclaration) type;
+        assertTrue(cls.getFields().get(0).getJavadoc().contains("Field doc."));
+        assertTrue(cls.getMethods().get(0).getJavadoc().contains("Doubles a value."));
+        assertNull(cls.getMethods().get(1).getJavadoc());
+        String completionCode = "class Main { /** Doubles a value. */ int twice(int v){ return v*2; } void run(){ this.| } }";
+        var choice = choice(completionCode,"twice(int)");
+        assertTrue(choice.documentation().contains("Doubles a value."));
+        assertNull(new Lexer("/* plain comment */ int x;").scanTokens().get(0).getJavadoc());
+        assertEquals(42,new JavaSession().execute(new Source("Main.java",
+                "class Main { static int main(String[] args){ /** local doc */ int x=21; return x*2; } }")));
+        String call = "class A { /** Adds two values. */ int add(int a,int b){return a+b;} void f(){ add(); } }";
+        var help = project(call).signatures(MAIN,call.indexOf("add()")+4).orElseThrow();
+        assertTrue(help.signatures().get(0).documentation().contains("Adds two values."));
     }
     @Test void steppingAndFrames() {
         var hits = new ArrayList<Debugger.Stop>();

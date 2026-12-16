@@ -82,6 +82,7 @@ public class RecordDeclaration extends TypeDeclaration {
         private final String name;
         private final List<Annotation> componentAnnotations;
         private final boolean varArgs;
+        private String javadoc;
         
         public RecordComponent(List<Annotation> annotations, Type type, String name,
                              List<Annotation> componentAnnotations) {
@@ -103,5 +104,7 @@ public class RecordDeclaration extends TypeDeclaration {
         public List<Annotation> getComponentAnnotations() { return componentAnnotations; }
         /** {@code record R(int... xs)} marks the last component varargs. */
         public boolean isVarArgs() { return varArgs; }
+        public String getJavadoc() { return javadoc; }
+        public void setJavadoc(String javadoc) { this.javadoc = javadoc; }
     }
 }

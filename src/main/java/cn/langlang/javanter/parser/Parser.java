@@ -109,7 +109,9 @@ public class Parser {
         Token token = reader.previous();
         String name = parseQualifiedName();
         reader.consume(TokenType.SEMICOLON, "Expected ';' after package declaration");
-        return new PackageDeclaration(token, name);
+        var declaration = new PackageDeclaration(token, name);
+        if (token.getJavadoc() != null) declaration.setJavadoc(token.getJavadoc());
+        return declaration;
     }
 
     private ImportDeclaration parseImportDeclaration() {

@@ -44,3 +44,4 @@ bin/
 /.trae/
 *.class
 backup/
+.workbuddy/
